@@ -1387,8 +1387,30 @@ fn comment_edit_error_paths() {
             .unwrap_err()
             .to_string()
     };
-    // Document-level (`.#`) comment editing is a follow-up.
-    assert!(cerr("a: 1\n", ".# = \"x\"").contains("document-level"));
+    // Document-level (`.#`) banner and foot editing.
+    let with_banner = {
+        let mut d = parse("a: 1\n").unwrap();
+        edikt_core::apply_comment_mutation(&mut d, &parse_expr(".# = \"banner\"").unwrap())
+            .unwrap();
+        d.to_source()
+    };
+    assert_eq!(with_banner, "# banner\n\na: 1\n");
+    assert_eq!(
+        edikt_core::eval_with_comments(
+            &parse_expr(".#").unwrap(),
+            &parse(&with_banner).unwrap().to_commented().unwrap()
+        )
+        .unwrap(),
+        vec![Value::Str("banner".into())]
+    );
+    let with_foot = {
+        let mut d = parse("a: 1\n").unwrap();
+        edikt_core::apply_comment_mutation(&mut d, &parse_expr(".#.foot = \"eof\"").unwrap())
+            .unwrap();
+        d.to_source()
+    };
+    assert_eq!(with_foot, "a: 1\n# eof\n");
+    assert!(cerr("a: 1\n", ".#.inline = \"x\"").contains("no inline comment"));
     // A field comment whose container isn't a mapping.
     assert!(cerr("a: 1\n", ".a.b.# = \"x\"").contains("not a mapping key"));
     // An index comment whose container isn't a sequence.

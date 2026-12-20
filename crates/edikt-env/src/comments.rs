@@ -9,7 +9,7 @@ use crate::project;
 use crate::syntax::{Sk, SyntaxNode};
 use edikt_core::{
     CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
-    flatten_commented, line_index, place_line_comment,
+    flatten_commented, leading_banner, line_index, place_doc_comment, place_line_comment,
 };
 use rowan::NodeOrToken;
 
@@ -21,11 +21,11 @@ const STYLE: LineComment = LineComment {
     delim: "# ",
 };
 
-/// Set the `kind` comment on the entry for `key` (`.env` has head/foot only -
-/// inline is refused, a `#` in a value is data). Returns warnings (none here).
-pub(crate) fn set_key_comment(
+/// Set the `kind` comment on the node at `path` (empty = document-level `.#`).
+/// `.env` has head/foot only - inline is refused, a `#` in a value is data.
+pub(crate) fn set_target_comment(
     root: &SyntaxNode,
-    key: &str,
+    path: &[Step],
     kind: CommentKind,
     text: &str,
 ) -> Result<(String, Vec<String>), EditError> {
@@ -35,6 +35,19 @@ pub(crate) fn set_key_comment(
         ));
     }
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        return Ok((
+            place_doc_comment(
+                &source,
+                matches!(kind, CommentKind::Head),
+                &STYLE,
+                Some(text),
+                true,
+            ),
+            Vec::new(),
+        ));
+    }
+    let key = single_key(path)?;
     let (line, indent) = entry_line(root, key, &source)?;
     let out = place_line_comment(
         &source,
@@ -47,16 +60,26 @@ pub(crate) fn set_key_comment(
     Ok((out, Vec::new()))
 }
 
-/// Delete the `kind` comment on the entry for `key` (a miss is a no-op).
-pub(crate) fn delete_key_comment(
+/// Delete the `kind` comment on the node at `path` (a miss is a no-op).
+pub(crate) fn delete_target_comment(
     root: &SyntaxNode,
-    key: &str,
+    path: &[Step],
     kind: CommentKind,
 ) -> Result<String, EditError> {
     if matches!(kind, CommentKind::Inline) {
         return Ok(edikt_syntax::to_source(root)); // no inline to delete
     }
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        return Ok(place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            true,
+        ));
+    }
+    let key = single_key(path)?;
     let Ok((line, indent)) = entry_line(root, key, &source) else {
         return Ok(source); // missing key -> no-op
     };
@@ -87,11 +110,8 @@ fn entry_line<'s>(
 pub(crate) fn single_key(path: &[Step]) -> Result<&str, EditError> {
     match path {
         [Step::Field(k)] => Ok(k),
-        [] => Err(EditError::new(
-            "document-level (`.#`) comment editing for `.env` is a follow-up",
-        )),
         _ => Err(EditError::new(
-            "`.env` is flat: comment paths are a single `.key`",
+            "`.env` is flat: comment paths are a single `.key` or `.#`",
         )),
     }
 }
@@ -100,6 +120,17 @@ pub(crate) fn single_key(path: &[Step]) -> Result<&str, EditError> {
 
 /// Project the whole document to the commented value model.
 pub(crate) fn to_commented(root: &SyntaxNode, dialect: Dialect) -> Commented {
+    let source = edikt_syntax::to_source(root);
+    let has_entries = root.children().any(|n| n.kind() == Sk::Entry);
+    // Only separate a leading banner when entries follow it; a comment-only
+    // `.env` keeps its existing document-foot convention.
+    let doc_head = if has_entries {
+        leading_banner(&source, &STYLE)
+    } else {
+        Vec::new()
+    };
+    let mut skip_banner = doc_head.len();
+
     let mut entries: Vec<(String, Commented)> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
 
@@ -119,13 +150,20 @@ pub(crate) fn to_commented(root: &SyntaxNode, dialect: Dialect) -> Commented {
                 ));
             }
             NodeOrToken::Token(t) if t.kind() == Sk::Comment => {
-                pending.push(STYLE.strip_marker(t.text()));
+                if skip_banner > 0 {
+                    skip_banner -= 1;
+                } else {
+                    pending.push(STYLE.strip_marker(t.text()));
+                }
             }
             _ => {}
         }
     }
 
-    let mut comments = Comments::default();
+    let mut comments = Comments {
+        head: doc_head,
+        ..Comments::default()
+    };
     if !pending.is_empty() {
         match entries.last_mut() {
             Some((_, e)) => e.comments.foot.extend(pending),

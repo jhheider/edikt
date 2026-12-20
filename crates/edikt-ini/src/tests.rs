@@ -537,11 +537,19 @@ fn delete_comment_on_missing_target_is_a_noop() {
 }
 
 #[test]
-fn document_level_comment_edit_is_unsupported() {
-    assert!(
-        cedit_err("key = v\n", r#".# = "banner""#)
-            .contains("document-level (`.#`) comment editing for INI is a follow-up")
+fn document_level_comment_edit_sets_replaces_and_deletes_banner() {
+    let added = cedit("key = v\n", r#".# = "banner""#);
+    assert_eq!(added, "; banner\n\nkey = v\n");
+    let doc = parse(&added).unwrap();
+    let c = doc.to_commented().unwrap();
+    assert_eq!(
+        edikt_core::eval_with_comments(&parse_expr(".#").unwrap(), &c).unwrap(),
+        vec![Value::Str("banner".into())]
     );
+    assert_eq!(cedit(&added, r#".# = "updated""#), "; updated\n\nkey = v\n");
+    assert_eq!(cedit(&added, "del(.#)"), "key = v\n");
+    assert_eq!(cedit("key = v\n", r#".#.foot = "eof""#), "key = v\n; eof\n");
+    assert!(cedit_err("key = v\n", r#".#.inline = "x""#).contains("no inline comment"));
 }
 
 #[test]

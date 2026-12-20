@@ -986,10 +986,18 @@ fn inline_comment_layout_errors() {
 
 #[test]
 fn comment_target_resolution_errors() {
-    // The document banner `.#` is not editable for JSONC yet.
+    // Document banner and foot work on JSONC.
+    assert_eq!(
+        cedit("{\n  \"a\": 1\n}\n", ".# = \"x\""),
+        "// x\n{\n  \"a\": 1\n}\n"
+    );
+    assert_eq!(
+        cedit("{\n  \"a\": 1\n}\n", ".#.foot = \"end\""),
+        "{\n  \"a\": 1\n}\n// end\n"
+    );
     assert!(
-        cedit_err("{ \"a\": 1 }", ".# = \"x\"").contains("document-level"),
-        "banner"
+        cedit_err("{ \"a\": 1 }", ".#.inline = \"x\"").contains("no inline comment"),
+        "doc inline"
     );
     // An out-of-range array index is a clean error.
     assert!(

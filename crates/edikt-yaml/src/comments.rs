@@ -16,7 +16,8 @@ use crate::emit::emit;
 use edikt_core::text::{leading_indent, line_start};
 use edikt_core::{
     CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
-    line_index, place_line_comment, sanitize_comment_line as sanitize,
+    leading_banner, line_index, place_doc_comment, place_line_comment,
+    sanitize_comment_line as sanitize,
 };
 
 // --- in-place comment write-back ---------------------------------------
@@ -27,10 +28,11 @@ const STYLE: LineComment = LineComment {
     delim: "# ",
 };
 
-/// Set the `kind` comment on the node at `path` (a value prefix), format-
-/// preserving via a byte-splice over the source. Head/foot go on own lines
-/// around the target's line; inline after its first line's content. A **flow**
-/// target (inside `[...]`/`{...}`, no own line) errors; that reflow is a follow-up.
+/// Set the `kind` comment on the node at `path` (empty = document-level `.#`),
+/// format-preserving via a byte-splice over the source. Head/foot go on own
+/// lines around the target's line; inline after its first line's content. A
+/// **flow** target (inside `[...]`/`{...}`, no own line) errors; that reflow is
+/// a follow-up.
 pub(crate) fn set_node_comment(
     source: &str,
     doc: &Node,
@@ -38,6 +40,30 @@ pub(crate) fn set_node_comment(
     kind: CommentKind,
     text: &str,
 ) -> Result<(String, Vec<String>), EditError> {
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Err(EditError::new(
+                "a document has no inline comment; use `.#` or `.#.foot`",
+            ));
+        }
+        let region = doc_region(source, doc);
+        let updated = place_doc_comment(
+            &source[region.clone()],
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            Some(text),
+            true,
+        );
+        return Ok((
+            format!(
+                "{}{}{}",
+                &source[..region.start],
+                updated,
+                &source[region.end..]
+            ),
+            Vec::new(),
+        ));
+    }
     let (anchor, first_line_end) = resolve_anchor(source, doc, path)?;
     let indent = block_indent(source, anchor).ok_or_else(|| {
         EditError::new(
@@ -65,6 +91,25 @@ pub(crate) fn delete_node_comment(
     path: &[Step],
     kind: CommentKind,
 ) -> Result<String, EditError> {
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Ok(source.to_string());
+        }
+        let region = doc_region(source, doc);
+        let updated = place_doc_comment(
+            &source[region.clone()],
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            true,
+        );
+        return Ok(format!(
+            "{}{}{}",
+            &source[..region.start],
+            updated,
+            &source[region.end..]
+        ));
+    }
     let Ok((anchor, first_line_end)) = resolve_anchor(source, doc, path) else {
         return Ok(source.to_string());
     };
@@ -203,6 +248,33 @@ fn descend<'a>(node: &'a Node, path: &[Step]) -> Result<&'a Node, EditError> {
 
 // --- extraction ---------------------------------------------------------
 
+/// The byte range in `source` belonging to `doc`: from just after any
+/// preceding `---` document-start line (or byte 0) up to the start of any
+/// following `---` / `...` marker line (or EOF).
+fn doc_region(source: &str, doc: &Node) -> std::ops::Range<usize> {
+    let mut start = 0;
+    let mut offset = 0;
+    for line in source[..doc.span.start.min(source.len())].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        if trimmed == "---" || trimmed == "..." {
+            start = offset + line.len();
+        }
+        offset += line.len();
+    }
+    let after = content_end(doc).min(source.len());
+    let mut end = source.len();
+    let mut offset = after;
+    for line in source[after..].split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        if offset > after && (trimmed == "---" || trimmed == "...") {
+            end = offset;
+            break;
+        }
+        offset += line.len();
+    }
+    start..end
+}
+
 /// Project the document to the commented value model. Shape (including merge-key
 /// resolution) mirrors [`compose::node_to_value`] exactly.
 pub(crate) fn to_commented(src: &str, doc: &Node) -> Commented {
@@ -213,16 +285,35 @@ pub(crate) fn to_commented(src: &str, doc: &Node) -> Commented {
         c.comments.head = comment_lines_between(src, 0, src.len());
         return c;
     }
-    let mut c = node_commented(src, doc, 0);
+    let region = doc_region(src, doc);
+    let banner = leading_banner(&src[region.clone()], &STYLE);
+    let floor = if banner.is_empty() {
+        0
+    } else {
+        // Advance past the banner lines so the first entry does not re-claim them.
+        let mut pos = region.start;
+        for _ in 0..banner.len() {
+            if let Some(nl) = src[pos..].find('\n') {
+                pos += nl + 1;
+            }
+        }
+        pos
+    };
+    let mut c = node_commented(src, doc, floor);
+    if !banner.is_empty() {
+        c.comments.head = banner;
+    }
     // A scalar root has no entries to claim the banner; container roots hand
-    // it to their first entry (floor 0).
+    // it to their first entry (floor 0) unless separated by a blank line.
     if matches!(doc.kind, NodeKind::Scalar(_)) {
-        c.comments.head = comment_lines_between(src, 0, line_start(src, doc.span.start));
+        if c.comments.head.is_empty() {
+            c.comments.head = comment_lines_between(src, 0, line_start(src, doc.span.start));
+        }
         c.comments.inline = comment_after(src, doc.span.end);
     }
-    // Comments after the document's last content line.
-    let after = (line_end(src, content_end(doc)) + 1).min(src.len());
-    c.comments.foot = comment_lines_between(src, after, src.len());
+    // Comments after the document's last content line (within this document).
+    let after = (line_end(src, content_end(doc)) + 1).min(region.end);
+    c.comments.foot = comment_lines_between(src, after, region.end);
     c
 }
 

@@ -189,6 +189,20 @@ impl Document for Yaml {
         self.reload(&source)?;
         Ok(warnings)
     }
+    fn delete_comment_in_doc(
+        &mut self,
+        doc: usize,
+        path: &[edikt_core::Step],
+        kind: edikt_core::CommentKind,
+    ) -> Result<(), EditError> {
+        let node = self
+            .docs
+            .get(doc)
+            .ok_or_else(|| EditError::new("document index out of range"))?;
+        let source = comments::delete_node_comment(&self.source, node, path, kind)?;
+        self.reload(&source)?;
+        Ok(())
+    }
     fn source_slice(&self, path: &[edikt_core::Step]) -> Vec<String> {
         // One document's slices after another, in stream order, so the result
         // aligns 1:1 with a per-document query (`to_values`).

@@ -190,6 +190,23 @@ impl Document for Frontmatter {
     fn delete_comment(&mut self, path: &[Step], kind: CommentKind) -> Result<(), EditError> {
         self.inner.delete_comment(path, kind)
     }
+    fn set_comment_in_doc(
+        &mut self,
+        doc: usize,
+        path: &[Step],
+        kind: CommentKind,
+        text: &str,
+    ) -> Result<Vec<String>, EditError> {
+        self.inner.set_comment_in_doc(doc, path, kind, text)
+    }
+    fn delete_comment_in_doc(
+        &mut self,
+        doc: usize,
+        path: &[Step],
+        kind: CommentKind,
+    ) -> Result<(), EditError> {
+        self.inner.delete_comment_in_doc(doc, path, kind)
+    }
     fn inner_format(&self) -> Option<&'static str> {
         Some(self.inner_fmt)
     }
