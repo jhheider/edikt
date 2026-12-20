@@ -13,3 +13,6 @@ rust-version = "1.88"
 edikt-core = { workspace = true }
 toml_edit = "0.22"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

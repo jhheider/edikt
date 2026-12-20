@@ -49,8 +49,13 @@ edikt -i '.compilerOptions += {strict: true, noEmit: true}' tsconfig.json
 edikt -i '(.npcs[] | select(.id == "tobin")).status = "found"' npcs.yaml
 edikt -i 'del(.plugins[] | select(.enabled == false))' plugins.jsonc
 
-# comments are addressable too: annotate every match
+# edit safely with variables and inspect changes before writing
+edikt --arg ver "1.2.3" --diff '.package.version = $ver' Cargo.toml
+edikt --check '.package.version = "1.2.3"' Cargo.toml
+
+# comments are addressable too (including doc banners .# and .#.foot)
 edikt -i '(.npcs[] | select(.status == "dead")).status.#.inline = "RIP"' npcs.yaml
+edikt -i '^d1 | .spec.replicas.# = "scaled"' k8s.yaml
 
 # stream-first, like sed (stdin has no extension, so name the format)
 cat settings.jsonc | edikt -t jsonc 'del(.telemetry) | .theme = "dark"'
@@ -209,10 +214,23 @@ Homebrew, and pkgx, the badge above tracks the current version. See
   ```
 - **The expression language is deliberately capped in v1.** jq's navigation,
   mutation (including assignment through `select(...)`), arithmetic, `//`
-  defaults, and a curated builtin registry
-  (including regex `test`/`match`/`capture`/`sub`/`gsub`, `split`/`join`) are
-  in; variables (`as $x`), `if/then`, `reduce`, and user-defined functions are
-  not (yet).
+  defaults, read-only `--arg`/`--argjson` (`$var`) variables, and a curated
+  builtin registry (including `keys_unsorted`, `not`, `empty`, `contains`,
+  `any`, `all`, `sort`, `unique`, `to_entries`, `from_entries`, regex
+  `test`/`match`/`capture`/`sub`/`gsub`, `split`/`join`) are in; in-expression
+  `as $x` bindings, `if/then`, `reduce`, and user-defined functions are not
+  (yet).
+- **Safe scripting & CI flags:** `--check` exits 1 if a mutation would change
+  the file (0 if already clean); `--diff` prints a unified diff (combine with
+  `-i` to apply and show the diff); `--batch` continues past per-file errors and
+  prints a summary; `--arg NAME VALUE` and `--argjson NAME JSON` inject values
+  without shell-quoting hazards; `-i` writes atomically via a same-directory
+  temp file (preserving permissions and following symlinks).
+- **Color, slurp, and raw streams:** `--color=auto|always|never` (honoring
+  `NO_COLOR`) highlights JSON/JSONC and unified diffs without touching other
+  formats. `-s`/`--slurp` combines inputs into one array, `-n`/`--null-input`
+  starts from `null` (defaulting to JSON), `-j` omits newlines, `-0` writes NUL
+  terminators, and `-a` escapes non-ASCII characters.
 - **Assigning a collection edits only what changed.** An object or array
   written over one of the same kind is diffed: `edikt -i '.tags = ["a", "c"]'`
   over `a`, `b`, `c` deletes `b`'s line, and `.server = {...}` or

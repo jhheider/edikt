@@ -305,4 +305,15 @@ mod tests {
         assert_eq!(plan_of(json!([1]), json!({"a": 1})), None);
         assert_eq!(plan_of(json!(1), json!(2)), None);
     }
+
+    #[test]
+    fn diff_grows_detects_new_keys_and_extras() {
+        assert!(!diff_grows(&json!({"a": 1}), &json!({"a": 2})));
+        assert!(diff_grows(&json!({"a": 1}), &json!({"a": 1, "b": 2})));
+        assert!(!diff_grows(&json!([1, 2]), &json!([1, 3])));
+        assert!(diff_grows(&json!([1, 2]), &json!([1, 2, 3])));
+        assert!(diff_grows(&json!([1, 2, 3]), &json!([1, 3, 4])));
+        assert!(!diff_grows(&json!([1, 2, 3]), &json!([1, 3])));
+        assert!(!diff_grows(&json!(1), &json!(2)));
+    }
 }

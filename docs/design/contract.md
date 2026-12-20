@@ -127,7 +127,19 @@ edikt -f script.edk [-f ...] [FILE...]
 | *(positional EXPR)* | the expression, jq-style, when no `-e`/`-f` given; with `-e`/`-f` present, every operand is a FILE |
 | `-e, --expr EXPR` | inline expression; repeatable; applied in order |
 | `-f, --file PATH` | read a script (statements, newline/`;` separated); repeatable; composes with `-e` in order. Scripts may open with **header directives** - `toFormat: FMT`, `type: FMT` - which CLI flags override; `#` header lines (comments, shebangs) are skipped |
-| `-i, --in-place[=SUFFIX]` | write result back to each FILE; `-i.bak` keeps a backup (sed/perl style). Requires FILE; errors on stdin. Needs a mutating expression or a conversion (`-T`) |
+| `-i, --in-place[=SUFFIX]` | write result back to each FILE atomically (temp file in the same directory, permissions preserved, sync + rename, following symlinks); `-i.bak` keeps a backup (sed/perl style). Requires FILE; errors on stdin. Needs a mutating expression or a conversion (`-T`) |
+| `--check` | check mode for mutations: exit 1 if the file would change, 0 if not; writes nothing. Conflicts with `--diff`, `-i`, `-o` |
+| `--diff` | print a unified diff of what a mutation would change (reports missing final newlines too). Combine with `-i` to apply and show the diff |
+| `--batch` | process multiple files independently: continue on error, report per-file failures and a summary on stderr, exit 2 if any failed |
+| `-n, --null-input` | don't read any input; use `null` as the single value (defaults input format to `json` when `-t` is omitted) |
+| `-s, --slurp` | read all inputs into one in-memory array (queries/conversions only; conflicts with `-i` and rejects mutations) |
+| `--arg NAME VALUE` | bind a read-only string variable `$NAME` to `VALUE` (repeatable, jq-style; `NAME` matches `[A-Za-z_][A-Za-z0-9_]*`, no leading `$`) |
+| `--argjson NAME JSON` | bind a read-only variable `$NAME` to parsed JSON `JSON` (repeatable, jq-style) |
+| `--color WHEN` | colorize JSON/JSONC and unified diff output (`auto`, `always`, `never`; `auto` checks TTY and honors `NO_COLOR`) |
+| `-j, --join-output` | omit newlines between outputs (conflicts with `-0`) |
+| `-0, --raw-output0` | terminate outputs with NUL instead of newline (conflicts with `-j`) |
+| `-a, --ascii-output` | escape non-ASCII characters (`\uXXXX`, surrogate pairs for astral codepoints) |
+| `--watch` | watch resolved input file(s) (via parent directory to catch atomic saves, debounced; conflicts with `-i`) and re-run (requires `--features watch`) |
 | `-t, --type FMT` | force **input** format (`jsonc`\|`json5`\|`json`\|`ini`\|`env`\|`properties`\|`envspaced`\|`toml`\|`yaml`\|`kdl`\|`markdown`; aliases `cfg`, `conf`, `props`, `spaced`, `yml`, `md`, `mdx`, `qmd`, `rmd`, `frontmatter`, `fm`; any case) |
 | `-T, --to FMT` | **output** format (default: the input format, preserved). `--json`/`--jsonc`/`--ini`/`--toml`/`--yaml`/`--kdl` are shorthands for `-T <fmt>`. `markdown` is an input lens and never an output format |
 | `-o, --output FILE` | write to FILE instead of stdout; queries/conversions infer the output format from FILE's extension (`-T` wins), mutations treat it as a sink. Nothing is written on a query miss |
@@ -189,9 +201,16 @@ an *edit* language, not a general-purpose one.
   / `.foo.#.inline` / `.foo.#.foot` pick a kind, `.#` is the document banner,
   `.items[].#` reads each element's. Terminal (nothing navigates past it); a
   missing comment is a miss. **Read and edit everywhere** (`.foo.# = "TODO"`,
-  `.foo.# |= gsub(...)`, `del(.foo.#)`), across all seven formats; head/foot wrap
-  to the file's width envelope, inline never wraps, and only the targeted
-  comment's bytes change. The one boundary: a **compact/single-line** target
+  `.foo.# |= gsub(...)`, `del(.foo.#)`, document-level `.#` and `.#.foot`, and
+  node-level `.foo.#.foot`), across all seven formats; head/foot wrap to the
+  file's width envelope, inline never wraps, and only the targeted comment's
+  bytes change. In line-oriented formats (`env`, `ini`, `toml`, `kdl`, `yaml`),
+  a document banner (`.#`) is separated from following content by a blank line
+  so contiguous comments above the first key stay attached to that key; JSONC
+  keeps root comments directly before `{`/`[`. Multi-document YAML streams
+  support `^dN | ...`, `select(pred) | ...` (skip-and-warn on predicate error),
+  scoped bulk `comments |=` / `del(comments)`, and multi-doc `del` through path
+  expressions. The one boundary: a **compact/single-line** target
   (minified JSON, a YAML flow `[...]`) has no own line to hang an own-line comment,
   so it **errors cleanly** ("needs layout expansion") rather than reflowing bytes
   the user didn't touch; auto-expansion is deferred, revisit-reactively (see
@@ -338,12 +357,16 @@ doesn't just place literals):
   `+`'s identity on either side (`null + x` is `x`). This is jq compatibility
   of an existing operator, not a new builtin; there is no deep merge (`*` on
   objects stays an error)
-- a small function registry, jq-named: `length`, `keys`, `has`, `type`,
-  `tostring`, `tonumber`, `ascii_upcase`, `ascii_downcase`, `ltrimstr`,
-  `rtrimstr`, `startswith`, `endswith`, `split`, `join`, and the regex family
-  `test`, `match`, `capture`, `sub`, `gsub`, plus `path(f)` (see Mutation) (args `;`-separated, jq-style;
+- a small function registry, jq-named: `length`, `keys`, `keys_unsorted`, `has`,
+  `type`, `not`, `empty`, `contains`, `any` (0/1/2 args), `all` (0/1/2 args),
+  `sort`, `unique`, `to_entries`, `from_entries`, `tostring`, `tonumber`,
+  `ascii_upcase`, `ascii_downcase`, `ltrimstr`, `rtrimstr`, `startswith`,
+  `endswith`, `split`, `join`, and the regex family `test`, `match`, `capture`,
+  `sub`, `gsub`, plus `path(f)` (see Mutation) (args `;`-separated, jq-style;
   optional trailing flags from `g i x s m`; `match` yields jq's match objects
-  with codepoint offsets, and no match is an empty stream, a miss). One
+  with codepoint offsets, and no match is an empty stream, a miss). Read-only
+  `$name` variables bound via `--arg` / `--argjson` (or `eval_with_vars`) work
+  in queries, mutations, `select(...)`, and comment edits. One
   deliberate divergence: jq splices captures into `sub` replacements by string
   interpolation, which this language doesn't have: replacements use `$1` /
   `$name` references instead (sed-flavored; `$$` is a literal `$`). Grow this
@@ -357,7 +380,8 @@ values are strings. So `.count + 1` on `.env` coerces on demand
 explicitly asked for.
 
 **Explicitly still out of scope in v1:** user-defined functions, `reduce`/`foreach`,
-variable bindings (`as $x`), `if/then/else`, path expressions as first-class
+in-expression variable bindings (`as $x`; CLI `--arg`/`--argjson` read-only
+variables are supported), `if/then/else`, path expressions as first-class
 values (`path(f)` reads paths; nothing assigns through a path value), module
 imports. If the language starts wanting these, that's
 a v2 conversation, not scope creep.
@@ -610,17 +634,23 @@ on zero matches, for presence tests; `//` supplies in-expression defaults.
   indent on a line of its own, or a `;`-separated slot in a single-line
   `{ a 1; b 2 }` block), and anything nested inside it indents by the file's
   own unit. Deleting a block's first child keeps the `{` line intact.
-- **Frontmatter** (`edikt-frontmatter`, `-t markdown`): a **lens**, not a
-  format. It splits the file into an opaque opening fence, the metadata block,
-  and an opaque suffix (closing fence plus the whole body), hands the block to
-  the YAML/TOML/JSONC engine, and re-splices on serialize, so the body's bytes
-  are never touched. Containers: `---` YAML (closed by `---` or `...`), `+++`
-  TOML, tagged `---yaml`/`---toml`/`---json`, a bare `{ ... }` JSON object at
-  byte 0, and PEP 723 `# /// name` ... `# ///` blocks in a host-language file
-  (TOML once the `# ` prefix is stripped; re-applied on write). `.md`,
-  `.markdown`, `.mdx`, `.qmd`, `.rmd` auto-detect; anything else (a `.py`
-  script) needs `-t markdown`. It is input-only: `-T markdown` errors and names
-  the block's own language as the way out. Capabilities are the inner block's.
+  - **Frontmatter** (`edikt-frontmatter`, `-t markdown`): a **lens**, not a
+    format. It splits the file into an opaque opening fence, the metadata block,
+    and an opaque suffix (closing fence plus the whole body), hands the block to
+    the YAML/TOML/JSONC engine, and re-splices on serialize, so the body's bytes
+    are never touched. Containers: `---` YAML (closed by `---` or `...`), `+++`
+    TOML, tagged `---yaml`/`---toml`/`---json`, a bare `{ ... }` JSON object at
+    byte 0, and PEP 723 `# /// name` ... `# ///` blocks at the top or mid-file
+    (skipping Python triple-quoted docstrings) in a host-language file (TOML once
+    the `# ` prefix is stripped; re-applied on write). `.md`, `.markdown`,
+    `.mdx`, `.qmd`, `.rmd` auto-detect; anything else (a `.py` script) needs
+    `-t markdown`. It is input-only: `-T markdown` errors and names the block's
+    own language as the way out. Capabilities are the inner block's.
+- **`.properties`** (`Dialect::Properties`): `.env`'s flat model plus Java
+  backslash line continuations (both LF and CRLF, ignoring comment/blank lines,
+  even trailing backslash counts, and trailing spaces after `\`). `.env` and
+  `envspaced` stay strictly single-line so trailing backslashes in Windows paths
+  are literal data.
 
 ---
 

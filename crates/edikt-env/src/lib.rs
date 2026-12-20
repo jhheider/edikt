@@ -4,6 +4,15 @@
 //! interpolation, no quoting semantics, no inline comments. `key=value` /
 //! `key:value` entries, `#`/`!` comments, and blanks round-trip byte-for-byte.
 //! Paths are a single `.key`; edits change only the targeted value or line.
+//!
+//! ```
+//! use edikt_env::{Document, Value, parse, parse_expr};
+//!
+//! let mut doc = parse("# note\nPORT=8080\nDEBUG=true\n").unwrap();
+//! doc.apply(&parse_expr(r#".PORT = "9090""#).unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "# note\nPORT=9090\nDEBUG=true\n");
+//! assert_eq!(doc.value_at("DEBUG"), Some(Value::Str("true".into())));
+//! ```
 
 mod comments;
 mod edit;

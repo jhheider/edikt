@@ -3,6 +3,14 @@
 //! Backed by `toml_edit`, whose whole purpose is format-preserving TOML edits -
 //! so edikt gets lossless TOML (comments, spacing, table layout) essentially for
 //! free, and the moat holds without a hand-rolled CST.
+//!
+//! ```
+//! use edikt_toml::{Document, parse, parse_expr};
+//!
+//! let mut doc = parse("# pkg\n[package]\nversion = \"0.1.0\"\n").unwrap();
+//! doc.apply(&parse_expr(r#".package.version = "0.2.0""#).unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "# pkg\n[package]\nversion = \"0.2.0\"\n");
+//! ```
 
 mod comments;
 mod edit;

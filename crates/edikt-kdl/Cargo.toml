@@ -13,3 +13,6 @@ rust-version = "1.95"
 kdl = { workspace = true }
 edikt-core = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

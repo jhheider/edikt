@@ -15,3 +15,6 @@ edikt-syntax = { workspace = true }
 logos = { workspace = true }
 rowan = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
