@@ -168,7 +168,7 @@ lossless editor; we don't rebuild it (we may still *read* it for conversion).
 | JSON | ✅ in scope (done) | read as a JSONC subset |
 | INI | ✅ in scope (done) | `[section]` + `key = value`/`key : value`, inline comments |
 | `.env` | ✅ in scope (done) | flat, line-level only, interpret nothing |
-| `.properties` (Java) | ✅ in scope (done) | `key=value` / `key:value`; `\` continuations are a follow-up |
+| `.properties` (Java) | ✅ in scope (done) | `key=value` / `key:value`, plus LF/CRLF backslash line continuations (`Dialect::Properties`) |
 | flat `key = value` (`zoo.cfg`, `sysctl.conf`, `.npmrc`) | ✅ in scope (done) | handled by the env module (`-t env`) |
 | TOML | ✅ in scope (done) | full lossless edit via `toml_edit` (comments, tables, layout) |
 | YAML | ✅ in scope (done) | lossless edit + query + convert, pure Rust via `libyaml-safer`; merge keys (`<<`) resolve in queries |
@@ -184,10 +184,10 @@ The INI module (M4) should cover the INI-shaped formats people actually edit;
 they differ in small ways (comment char, subsections, duplicate keys, quoting).
 Capture each quirk as a fixture under `fixtures/ini/` as it comes up:
 
-- Git config (`.gitconfig`, `.git/config`) - `[section "subsection"]`
-- systemd units (`.service`, `.timer`, ...) - duplicate keys allowed
-- `.editorconfig`, `php.ini`, XDG desktop entries (`.desktop`)
-- `pip.conf` / `pacman.conf` / `.gitmodules` / WireGuard `wg0.conf`
+- Git config (`.gitconfig`, `.git/config`) - `[section "subsection"]` (`fixtures/ini/gitconfig.ini`, tab-indented insert preserved)
+- systemd units (`.service`, `.timer`, ...) - duplicate keys allowed (`fixtures/ini/systemd.service`)
+- `.editorconfig`, `php.ini`, XDG desktop entries (`.desktop`) (`fixtures/ini/desktop.desktop`)
+- `pip.conf` / `pacman.conf` / `.gitmodules` / WireGuard `wg0.conf` (`fixtures/ini/wg0.conf`)
 
 ## Testing philosophy (applies to every milestone)
 
@@ -200,7 +200,10 @@ Capture each quirk as a fixture under `fixtures/ini/` as it comes up:
 - **Lossless-edit proof.** Prove we can edit a commented `tsconfig`/
   `settings.json` and change only the targeted bytes: comments, layout, and
   trailing commas untouched.
-- **Library crates get first-class coverage**, fixture-driven where it fits.
+- **Property-based testing (`proptest`).** All seven format crates run
+  `proptest` round-trip, no-panic, and surgical-edit invariants alongside the
+  fixture corpus.
+- **Library crates get first-class coverage**, fixture-driven and doctest-verified.
 
 ## Conventions
 

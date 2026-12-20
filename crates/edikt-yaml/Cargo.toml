@@ -16,3 +16,6 @@ edikt-core = { workspace = true }
 # lossless splice) - one parser, three jobs.
 libyaml-safer = "0.3"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -13,6 +13,14 @@
 //! layout (block under block, flow under flow, at its indent width), and only
 //! the targeted value's bytes change: edikt never rewrites what it didn't
 //! target.
+//!
+//! ```
+//! use edikt_yaml::{Document, parse, parse_expr};
+//!
+//! let mut doc = parse("# keep\nreplicas: 2\n").unwrap();
+//! doc.apply(&parse_expr(".replicas = 3").unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "# keep\nreplicas: 3\n");
+//! ```
 
 mod block;
 mod comments;

@@ -15,3 +15,6 @@ edikt-jsonc = { workspace = true }
 edikt-toml = { workspace = true }
 edikt-yaml = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

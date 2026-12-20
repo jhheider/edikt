@@ -32,6 +32,14 @@
 //! Line endings (CRLF, LF, or mixed) and a leading UTF-8 byte-order mark
 //! round-trip in every container; lines an edit adds take the block's
 //! dominant ending, as in the inner engines.
+//!
+//! ```
+//! use edikt_frontmatter::{Document, parse, parse_expr};
+//!
+//! let mut doc = parse("---\ntitle: \"Hi\"\ndraft: true\n---\nBody.\n").unwrap();
+//! doc.apply(&parse_expr(".draft = false").unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "---\ntitle: \"Hi\"\ndraft: false\n---\nBody.\n");
+//! ```
 
 // The edikt-core types that appear in this crate's own public API, re-exported
 // so a dependent can call these methods without also taking a direct
@@ -764,5 +772,28 @@ mod tests {
         let doc = parse(md).unwrap();
         assert_eq!(doc.inner_format(), Some("yaml"));
         assert_eq!(query(md, ".title"), vec![Value::Str("Guide".into())]);
+    }
+
+    #[test]
+    fn hugo_bare_brace_handles_braces_inside_strings() {
+        let src = "{\"title\": \"a { } b\", \"n\": 1}\n\nBody text with {braces}.\n";
+        let doc = parse(src).unwrap();
+        assert_eq!(doc.to_source(), src);
+        let out = src_of(src, ".n = 2");
+        assert!(out.contains("\"n\": 2"), "{out}");
+        assert!(out.ends_with("\n\nBody text with {braces}.\n"));
+    }
+
+    #[test]
+    fn bom_crlf_midfile_pep723_and_comment_edit() {
+        let src = "\u{FEFF}# preamble\r\n# /// script\r\n# x = 1\r\n# ///\r\nprint(1)\r\n";
+        let mut doc = parse(src).unwrap();
+        assert_eq!(doc.to_source(), src);
+        edikt_core::apply_comment_mutation(&mut doc, &parse_expr(r#".x.# = "pin""#).unwrap())
+            .unwrap();
+        let out = doc.to_source();
+        assert!(out.starts_with("\u{FEFF}# preamble\r\n# /// script\r\n"));
+        assert!(out.contains("# # pin\r\n# x = 1\r\n"), "{out:?}");
+        assert!(out.ends_with("# ///\r\nprint(1)\r\n"));
     }
 }

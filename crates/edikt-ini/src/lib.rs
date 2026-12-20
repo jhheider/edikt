@@ -5,6 +5,15 @@
 //! lines all round-trip byte-for-byte. Paths are `.section.key` (or `.key` for
 //! the section-less preamble); values are strings. Edits touch only the targeted
 //! value or line.
+//!
+//! ```
+//! use edikt_ini::{Document, Value, parse, parse_expr};
+//!
+//! let mut doc = parse("; app\n[server]\nport = 8080\n").unwrap();
+//! doc.apply(&parse_expr(r#".server.port = "9090""#).unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "; app\n[server]\nport = 9090\n");
+//! assert_eq!(doc.value_at(&[edikt_ini::Step::Field("server".into()), edikt_ini::Step::Field("port".into())]), Some(Value::Str("9090".into())));
+//! ```
 
 mod comments;
 mod edit;

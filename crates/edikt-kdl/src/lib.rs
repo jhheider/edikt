@@ -11,6 +11,14 @@
 //! arrays), a node is its children object / lone scalar / argument array, and a
 //! node mixing arguments with props/children puts the arguments under the
 //! reserved key `"-"`.
+//!
+//! ```
+//! use edikt_kdl::{Document, parse, parse_expr};
+//!
+//! let mut doc = parse("// keep\nport 8080\n").unwrap();
+//! doc.apply(&parse_expr(".port = 9090").unwrap()).unwrap();
+//! assert_eq!(doc.to_source(), "// keep\nport 9090\n");
+//! ```
 
 mod comments;
 mod edit;

@@ -33,3 +33,5 @@ clap_mangen = "0.2"
 # Errors: thiserror for library error types, anyhow for the binary.
 thiserror = "2"
 anyhow = "1"
+# Dev / property-based testing.
+proptest = "1"

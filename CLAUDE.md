@@ -58,8 +58,11 @@ Each is spelled out, with its reason, in the contract.
 - **`^dN` is strict**: an out-of-range document is exit 2, not a no-op.
 - **`sub`/`gsub` replacements use `$1`/`$name`**, a deliberate divergence from
   jq's string interpolation.
-- **Builtins grow deliberately, never speculatively.** v1 has no `reduce`,
-  `foreach`, `as $x`, `if/then/else`, or user functions; wanting them is a v2
+- **Builtins grow deliberately, never speculatively.** v1 has read-only
+  `--arg`/`--argjson` (`$var`) bindings and curated jq builtins (incl.
+  `keys_unsorted`, `not`, `empty`, `contains`, `any`, `all`, `sort`, `unique`,
+  `to_entries`, `from_entries`), but no `reduce`, `foreach`, in-expression
+  `as $x`, `if/then/else`, or user functions; wanting them is a v2
   conversation.
 
 ## Crates
@@ -98,7 +101,11 @@ that true when a signature changes.
   independent of any CST.
 - **Conversion tests** cover the feature-derived warnings and the error cases.
 - CLI behavior is tested end to end in `crates/edikt/tests/cli.rs`.
-- There are no property tests yet; the identity invariant is fixture-tested.
+- Property tests (`proptest`) live in `crates/*/tests/proptest_roundtrip.rs`
+  across all seven format crates (round-trip identity, no-panic on arbitrary
+  UTF-8, and surgical single-key edit invariants).
+- Every public format crate carries runnable `///` doctests using only its own
+  re-exports.
 
 Before pushing, run what CI runs: `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets --all-features -- -D warnings`, and `cargo test
