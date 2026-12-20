@@ -45,6 +45,9 @@ pub enum Expr {
     Path(Vec<Step>),
     /// A literal scalar value.
     Literal(Value),
+    /// A read-only variable reference (`$name`), bound via `--arg`/`--argjson`
+    /// or [`crate::eval_with_vars`].
+    Var(String),
     /// Arithmetic negation.
     Neg(Box<Expr>),
     /// A binary operation.
@@ -91,7 +94,7 @@ impl Expr {
             Expr::Collect(inner) => inner.as_ref().is_some_and(|e| e.is_mutation()),
             Expr::ObjectConstruct(pairs) => pairs.iter().any(|(_, e)| e.is_mutation()),
             Expr::DocSelect(_, body) => body.is_mutation(),
-            Expr::Path(_) | Expr::Literal(_) => false,
+            Expr::Path(_) | Expr::Literal(_) | Expr::Var(_) => false,
         }
     }
 
@@ -106,7 +109,7 @@ impl Expr {
     pub fn projects_input(&self) -> bool {
         match self {
             Expr::Path(steps) => !steps.iter().any(|s| matches!(s, Step::Comment(_))),
-            Expr::Literal(_) | Expr::Neg(_) => false,
+            Expr::Literal(_) | Expr::Var(_) | Expr::Neg(_) => false,
             Expr::Binary(BinOp::Add, a, b) => a.projects_input() || b.projects_input(),
             Expr::Binary(..) => false,
             // `a | b` carries the input only if `a` carries it into `b` and
@@ -120,9 +123,15 @@ impl Expr {
                 name.as_str(),
                 "path"
                     | "keys"
+                    | "keys_unsorted"
                     | "length"
                     | "type"
                     | "has"
+                    | "not"
+                    | "empty"
+                    | "contains"
+                    | "any"
+                    | "all"
                     | "tostring"
                     | "tonumber"
                     | "ascii_upcase"
@@ -173,8 +182,50 @@ impl Expr {
             Expr::Collect(inner) => inner.as_ref().is_some_and(|e| e.has_comment()),
             Expr::ObjectConstruct(pairs) => pairs.iter().any(|(_, e)| e.has_comment()),
             Expr::DocSelect(_, body) => body.has_comment(),
-            Expr::Literal(_) => false,
+            Expr::Literal(_) | Expr::Var(_) => false,
         }
+    }
+
+    /// Replace every [`Expr::Var`] with its bound literal from `vars`.
+    /// When the same name appears more than once, the last binding wins
+    /// (matching jq). Returns an error naming the first unbound variable.
+    pub fn bind_vars(&self, vars: &[(String, Value)]) -> Result<Expr, crate::EvalError> {
+        let map = |e: &Expr| e.bind_vars(vars);
+        let mapped = match self {
+            Expr::Var(name) => {
+                let (_, val) = vars.iter().rev().find(|(k, _)| k == name).ok_or_else(|| {
+                    crate::EvalError::new(format!("undefined variable `${name}`"))
+                })?;
+                Expr::Literal(val.clone())
+            }
+            Expr::Path(_) | Expr::Literal(_) => self.clone(),
+            Expr::Neg(inner) => Expr::Neg(Box::new(map(inner)?)),
+            Expr::Binary(op, a, b) => Expr::Binary(*op, Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::Pipe(a, b) => Expr::Pipe(Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::Alternative(a, b) => Expr::Alternative(Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::Comma(items) => {
+                Expr::Comma(items.iter().map(map).collect::<Result<Vec<_>, _>>()?)
+            }
+            Expr::Call(name, args) => Expr::Call(
+                name.clone(),
+                args.iter().map(map).collect::<Result<Vec<_>, _>>()?,
+            ),
+            Expr::Collect(inner) => Expr::Collect(match inner {
+                Some(e) => Some(Box::new(map(e)?)),
+                None => None,
+            }),
+            Expr::ObjectConstruct(pairs) => Expr::ObjectConstruct(
+                pairs
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), map(v)?)))
+                    .collect::<Result<Vec<_>, crate::EvalError>>()?,
+            ),
+            Expr::Assign(a, b) => Expr::Assign(Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::UpdateAssign(a, b) => Expr::UpdateAssign(Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::AddAssign(a, b) => Expr::AddAssign(Box::new(map(a)?), Box::new(map(b)?)),
+            Expr::DocSelect(idx, body) => Expr::DocSelect(*idx, Box::new(map(body)?)),
+        };
+        Ok(mapped)
     }
 }
 

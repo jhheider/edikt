@@ -43,7 +43,9 @@ pub use comment_edit::{
 };
 pub use document::{Document, check_doc_index};
 pub use error::EditError;
-pub use eval::{EvalError, eval, eval_with_comments, expand_delete_paths, expand_iter_paths};
+pub use eval::{
+    EvalError, eval, eval_with_comments, eval_with_vars, expand_delete_paths, expand_iter_paths,
+};
 pub use feature::Feature;
 pub use index::{normalize_index, resolve_index};
 pub use mutate::apply_mutation;

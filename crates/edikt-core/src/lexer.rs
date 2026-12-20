@@ -67,6 +67,8 @@ pub enum Lx {
     Caret,
     #[regex(r"[A-Za-z_][A-Za-z0-9_]*")]
     Ident,
+    #[regex(r"\$[A-Za-z_][A-Za-z0-9_]*")]
+    Var,
     #[regex(r"[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")]
     // JSON5's non-finite number literals. `Infinity`/`NaN` outrank `Ident` on
     // logos' length-derived priority (pinned by `infinity_and_nan_are_numbers`),

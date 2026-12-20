@@ -104,11 +104,23 @@ fn comment_records(root: &Commented) -> Vec<Value> {
         .collect()
 }
 
+/// Evaluate `expr` against `input` with read-only `$name` variable bindings
+/// (e.g. from `--arg` / `--argjson`).
+pub fn eval_with_vars(
+    expr: &Expr,
+    input: &Value,
+    vars: &[(String, Value)],
+) -> Result<Vec<Value>, EvalError> {
+    let bound = expr.bind_vars(vars)?;
+    eval(&bound, input)
+}
+
 /// Evaluate `expr` against `input`, returning the output stream.
 pub fn eval(expr: &Expr, input: &Value) -> Result<Vec<Value>, EvalError> {
     match expr {
         Expr::Path(steps) => eval_path(steps, input),
         Expr::Literal(v) => Ok(vec![v.clone()]),
+        Expr::Var(name) => Err(EvalError::new(format!("undefined variable `${name}`"))),
         Expr::Neg(inner) => {
             let mut out = Vec::new();
             for v in eval(inner, input)? {
