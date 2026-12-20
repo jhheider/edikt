@@ -299,7 +299,10 @@ fn roundtrips_every_fixture() {
     let mut count = 0;
     for entry in std::fs::read_dir(&dir).expect("fixtures/ini directory") {
         let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("ini") {
+        if !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("ini" | "service" | "desktop" | "conf")
+        ) {
             continue;
         }
         let src = std::fs::read_to_string(&path).unwrap();
@@ -701,4 +704,75 @@ fn syntax_kind_raw_round_trips() {
         let raw = crate::syntax::IniLang::kind_to_raw(k);
         assert_eq!(crate::syntax::IniLang::kind_from_raw(raw), k);
     }
+}
+
+// --- real-world INI dialects & style-preserving insert -----------------
+
+#[test]
+fn gitconfig_subsection_edit_and_tab_indented_insert() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ini/gitconfig.ini"),
+    )
+    .unwrap();
+    let out = edit_src(
+        &src,
+        r#"."remote \"origin\"".url = "git@github.com:example/repo.git""#,
+    );
+    assert!(
+        out.contains("\turl = git@github.com:example/repo.git\n"),
+        "{out}"
+    );
+    assert!(out.contains("\tfetch = +refs/heads/*:refs/remotes/origin/*\n"));
+
+    // Inserting into [core] inherits its tab indent and ` = ` separator.
+    let added = edit_src(&src, r#".core.autocrlf = "input""#);
+    assert!(added.contains("\tautocrlf = input\n"), "{added}");
+}
+
+#[test]
+fn systemd_unit_keeps_no_space_sep_and_repeated_keys() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ini/systemd.service"),
+    )
+    .unwrap();
+    let out = edit_src(&src, r#".Service.Restart = "always""#);
+    assert!(out.contains("Restart=always\n"), "{out}");
+    assert!(out.contains("Environment=FOO=bar\nEnvironment=BAZ=qux\n"));
+    assert!(out.contains("ExecStart=\nExecStart=/usr/bin/example --serve\n"));
+
+    // Inserting into [Service] inherits `=` (no spaces).
+    let added = edit_src(&src, r#".Service.User = "daemon""#);
+    assert!(added.contains("User=daemon\n"), "{added}");
+}
+
+#[test]
+fn desktop_entry_preserves_semicolons_and_localized_keys() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ini/desktop.desktop"),
+    )
+    .unwrap();
+    assert_eq!(
+        q(&src, r#"."Desktop Entry".Categories"#),
+        vec![Value::Str("Utility;TextEditor;".into())]
+    );
+    let out = edit_src(&src, r#"."Desktop Entry"."Name[fr]" = "Éditeur Edikt""#);
+    assert!(out.contains("Name[fr]=Éditeur Edikt\n"), "{out}");
+    assert!(out.contains("Categories=Utility;TextEditor;\n"));
+}
+
+#[test]
+fn wireguard_base64_equals_in_values_survive() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ini/wg0.conf"),
+    )
+    .unwrap();
+    assert_eq!(
+        q(&src, ".Interface.PrivateKey"),
+        vec![Value::Str(
+            "cGFzc3dvcmQtaXMtbm90LWEtcmVhbC1rZXktMTIzNDU==".into()
+        )]
+    );
+    let out = edit_src(&src, r#".Peer.Endpoint = "vpn2.example.com:51820""#);
+    assert!(out.contains("Endpoint = vpn2.example.com:51820\n"), "{out}");
+    assert!(out.contains("PrivateKey = cGFzc3dvcmQtaXMtbm90LWEtcmVhbC1rZXktMTIzNDU==\n"));
 }

@@ -299,33 +299,71 @@ struct CommentedBlock<'a> {
 }
 
 /// Detect a commented host-language frontmatter block (PEP 723: `# /// name`
-/// ... `# ///`), optionally after a shebang. Returns `Ok(None)` when there is
-/// no such opener (so the caller falls through to fenced detection), and an
-/// error when an opener is found but the block is malformed or unterminated.
+/// ... `# ///`) at the start or mid-file (after an optional shebang, module
+/// docstring, comments, or preamble). Returns `Ok(None)` when there is no such
+/// opener (so the caller falls through to fenced detection), and an error when
+/// an opener is found but the block is malformed or unterminated.
 ///
-/// v1 requires the block at the head of the file (after an optional shebang)
-/// and the canonical `# ` / bare-`#` line prefix; irregular prefixes and
-/// mid-file blocks are a follow-up.
+/// Skips lines inside triple-quoted strings (`"""` / `'''`) so a docstring
+/// mentioning `# /// script` is never mistaken for an opener. Requires the
+/// canonical `# ` / bare-`#` line prefix inside the block body and a valid
+/// block name (`[A-Za-z0-9_-]+`).
 fn detect_commented(src: &str) -> Result<Option<CommentedBlock<'_>>, ParseError> {
-    // Skip a shebang line, if any.
-    let opener_start = if src.starts_with("#!") {
-        src.find('\n').map(|i| i + 1).unwrap_or(src.len())
-    } else {
-        0
-    };
-    let opener_end = src[opener_start..]
-        .find('\n')
-        .map(|i| opener_start + i + 1)
-        .unwrap_or(src.len());
-    let opener = src[opener_start..opener_end].trim_end();
-    let Some(name) = opener.strip_prefix("# ///") else {
-        return Ok(None);
-    };
-    let name = name.trim();
-    if name.is_empty() {
-        // `# ///` with no name is a closer, not an opener.
+    // If the document itself opens with a Markdown/Hugo frontmatter fence,
+    // don't scan into the prose body looking for `# ///`.
+    let first_non_empty = src.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let ft = first_non_empty.trim_start();
+    if ft.starts_with("---") || ft.starts_with("+++") || ft.starts_with('{') {
         return Ok(None);
     }
+
+    let mut offset = 0;
+    let mut in_triple: Option<&str> = None;
+    let mut found: Option<(usize, &str)> = None;
+
+    while offset < src.len() {
+        let line_end = src[offset..]
+            .find('\n')
+            .map(|i| offset + i + 1)
+            .unwrap_or(src.len());
+        let (content, _term) = edikt_core::text::split_ending(&src[offset..line_end]);
+
+        if let Some(delim) = in_triple {
+            if content.contains(delim) {
+                in_triple = None;
+            }
+            offset = line_end;
+            continue;
+        }
+
+        // Check for column-0 `# /// <name>` opener (PEP 723).
+        if let Some(rest) = content.strip_prefix("# /// ") {
+            let name = rest.trim_end();
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                found = Some((line_end, name));
+                break;
+            }
+        }
+
+        // Track entering (and not closing on the same line) a triple-quoted string.
+        for delim in ["\"\"\"", "'''"] {
+            let count = content.matches(delim).count();
+            if count % 2 == 1 {
+                in_triple = Some(delim);
+                break;
+            }
+        }
+
+        offset = line_end;
+    }
+
+    let Some((opener_end, name)) = found else {
+        return Ok(None);
+    };
 
     let mut offset = opener_end;
     let mut block = String::new();
@@ -700,5 +738,31 @@ mod tests {
         let doc = "---\ntitle: X  # keep me\nn: 1\n---\nbody\n";
         let out = src_of(doc, ".n = 2");
         assert!(out.contains("# keep me"), "block comment kept: {out}");
+    }
+
+    #[test]
+    fn commented_midfile_after_docstring_and_ignores_fake_opener_in_docstring() {
+        let script = "#!/usr/bin/env -S uv run\n\"\"\"Example script.\n\n# /// script\nfake = true\n# ///\n\"\"\"\n# /// script\n# requires-python = \">=3.11\"\n# dependencies = [\"httpx\"]\n# ///\n\nimport httpx\n";
+        let doc = parse(script).unwrap();
+        assert_eq!(doc.to_source(), script);
+        assert_eq!(
+            query(script, r#".["requires-python"]"#),
+            vec![Value::Str(">=3.11".into())]
+        );
+        let out = src_of(script, r#".["requires-python"] = ">=3.13""#);
+        assert!(out.contains("fake = true"), "docstring untouched: {out}");
+        assert!(
+            out.contains("# requires-python = \">=3.13\""),
+            "real block edited: {out}"
+        );
+        assert!(out.ends_with("# ///\n\nimport httpx\n"));
+    }
+
+    #[test]
+    fn markdown_body_with_pep723_example_uses_markdown_frontmatter() {
+        let md = "---\ntitle: Guide\n---\n\n```python\n# /// script\n# x = 1\n# ///\n```\n";
+        let doc = parse(md).unwrap();
+        assert_eq!(doc.inner_format(), Some("yaml"));
+        assert_eq!(query(md, ".title"), vec![Value::Str("Guide".into())]);
     }
 }
