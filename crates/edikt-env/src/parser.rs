@@ -21,9 +21,13 @@ use rowan::GreenNode;
 /// caller states it, exactly as `-t` does for every other format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
-    /// `.env` / `.properties`: the first `=` or `:` ends the key.
+    /// `.env`: the first `=` or `:` ends the key; strictly single-line (a
+    /// trailing `\` is literal data, e.g. a Windows path).
     #[default]
     Punctuated,
+    /// Java `.properties`: like [`Dialect::Punctuated`], plus trailing
+    /// unescaped backslash line continuations.
+    Properties,
     /// `envspaced`: the first run of spaces or tabs ends the key
     /// (`sshd_config`, `ssh_config`, `zoo.cfg`-adjacent daemon configs).
     ///
@@ -31,6 +35,26 @@ pub enum Dialect {
     /// the keys beneath them, and this model is flat, so a file using them is
     /// out of scope rather than half-supported.
     Spaced,
+}
+
+/// Whether `content` (without its line ending) ends with an odd number of
+/// contiguous backslashes. Trailing spaces after `\` do not continue a line in
+/// Java `.properties`, so we do not trim.
+fn ends_with_unescaped_backslash(content: &str) -> bool {
+    let count = content
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count();
+    count % 2 == 1
+}
+
+/// Whether `content` opens a Java `.properties` entry (not blank, not a `#`/`!`
+/// comment line, and has a `=` or `:` separator).
+fn is_properties_entry_start(content: &str) -> bool {
+    let rest = content.trim_start();
+    !rest.is_empty() && !matches!(rest.as_bytes()[0], b'#' | b'!') && rest.contains(['=', ':'])
 }
 
 pub(crate) fn build(src: &str, dialect: Dialect) -> GreenNode {
@@ -42,24 +66,29 @@ pub(crate) fn build(src: &str, dialect: Dialect) -> GreenNode {
     while i < lines.len() {
         let (content, term) = edikt_core::text::split_ending(lines[i]);
 
-        // Java .properties continuation: a line ending with backslash continues
-        // onto the next line.
-        if content.trim_end().ends_with('\\') && i + 1 < lines.len() {
-            let mut joined = content.to_string();
+        // Java .properties continuation: only for Dialect::Properties, only on
+        // real entry lines (not comments/blanks/malformed lines), and only for
+        // an odd number of trailing backslashes (no trimming).
+        if dialect == Dialect::Properties
+            && is_properties_entry_start(content)
+            && ends_with_unescaped_backslash(content)
+            && i + 1 < lines.len()
+        {
+            let mut joined = String::from(content);
             joined.push_str(term);
             let mut j = i + 1;
+            let mut last_term = term;
             while j < lines.len() {
                 let (next_content, next_term) = edikt_core::text::split_ending(lines[j]);
-                // Preserve leading whitespace for round-trip; strip in projection.
                 joined.push_str(next_content);
-                joined.push_str(next_term);
-                if !next_content.trim_end().ends_with('\\') {
+                last_term = next_term;
+                if !ends_with_unescaped_backslash(next_content) || j + 1 >= lines.len() {
                     break;
                 }
+                joined.push_str(next_term);
                 j += 1;
             }
-            let (joined_content, joined_term) = edikt_core::text::split_ending(&joined);
-            process_line(&mut b, joined_content, joined_term, dialect);
+            process_line(&mut b, &joined, last_term, dialect);
             i = j + 1;
         } else {
             process_line(&mut b, content, term, dialect);
@@ -102,7 +131,7 @@ fn build_entry(b: &mut Builder<Sk>, rest: &str, dialect: Dialect) {
     // (start of separator, length). For the spaced dialect the separator IS the
     // whitespace run, so it has no leading gap of its own to emit.
     let found = match dialect {
-        Dialect::Punctuated => rest.find(['=', ':']).map(|i| (i, 1)),
+        Dialect::Punctuated | Dialect::Properties => rest.find(['=', ':']).map(|i| (i, 1)),
         Dialect::Spaced => rest.find([' ', '\t']).map(|i| {
             let len = rest[i..]
                 .find(|c| c != ' ' && c != '\t')
@@ -127,8 +156,10 @@ fn build_entry(b: &mut Builder<Sk>, rest: &str, dialect: Dialect) {
 
     // Everything after the separator is the value; no inline-comment parsing.
     let val_region = &rest[sep_idx + sep_len..];
-    // For continuation lines, don't trim (preserve backslash-newline).
-    let has_continuation = val_region.contains("\\\n");
+    // For `.properties` continuation lines, keep internal whitespace and line
+    // endings intact (both LF and CRLF).
+    let has_continuation = dialect == Dialect::Properties
+        && (val_region.contains("\\\n") || val_region.contains("\\\r\n"));
     let core = if has_continuation {
         val_region.trim_start().trim_end_matches([' ', '\t'])
     } else {

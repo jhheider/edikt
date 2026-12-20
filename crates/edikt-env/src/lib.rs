@@ -88,7 +88,7 @@ impl Env {
                 // An appended key must be spelled the way the rest of the
                 // file is, or the document stops parsing as itself.
                 let sep = match self.dialect {
-                    parser::Dialect::Punctuated => "=",
+                    parser::Dialect::Punctuated | parser::Dialect::Properties => "=",
                     parser::Dialect::Spaced => " ",
                 };
                 src.push_str(&format!("{key}{sep}{text}{eol}"));
@@ -100,7 +100,8 @@ impl Env {
 
     /// The string value of `key`, or `None`.
     pub fn value_at(&self, key: &str) -> Option<Value> {
-        edit::find_entry(&self.root, key).map(|e| Value::Str(project::entry_value(&e)))
+        edit::find_entry(&self.root, key)
+            .map(|e| Value::Str(project::entry_value(&e, self.dialect)))
     }
 
     /// Delete `key`, removing its whole line (a missing key is a no-op).
@@ -114,9 +115,15 @@ impl Env {
     }
 }
 
-/// Parse `.env` / `.properties` source into an [`Env`] document.
+/// Parse `.env` source into an [`Env`] document.
 pub fn parse(src: &str) -> Result<Env, ParseError> {
     parse_with(src, Dialect::Punctuated)
+}
+
+/// Parse Java `.properties` source into an [`Env`] document (with backslash
+/// line-continuation support).
+pub fn parse_properties(src: &str) -> Result<Env, ParseError> {
+    parse_with(src, Dialect::Properties)
 }
 
 /// Parse space-separated `key value` source (`sshd_config`-shaped) into an
@@ -170,7 +177,7 @@ impl Document for Env {
         Vec::new()
     }
     fn to_value(&self) -> Value {
-        project::to_value(&self.root)
+        project::to_value(&self.root, self.dialect)
     }
     fn features(&self) -> &'static [Feature] {
         FEATURES
@@ -182,7 +189,7 @@ impl Document for Env {
         edikt_syntax::tokens(&self.root).any(|t| t.kind() == Sk::Comment)
     }
     fn to_commented(&self) -> Option<edikt_core::Commented> {
-        Some(comments::to_commented(&self.root))
+        Some(comments::to_commented(&self.root, self.dialect))
     }
     fn set_comment(
         &mut self,

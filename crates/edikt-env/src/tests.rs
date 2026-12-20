@@ -279,7 +279,8 @@ fn roundtrips_every_fixture() {
         // fixtures; real envspaced files (sshd_config) have no extension,
         // which is exactly why the CLI refuses to auto-detect them.
         let dialect = match path.extension().and_then(|e| e.to_str()) {
-            Some("env") | Some("properties") => Dialect::Punctuated,
+            Some("env") => Dialect::Punctuated,
+            Some("properties") => Dialect::Properties,
             Some("envspaced") => Dialect::Spaced,
             _ => continue,
         };
@@ -556,4 +557,84 @@ fn envspaced_deletes_a_whole_line() {
     doc.delete("Port").unwrap();
     assert!(!doc.to_source().contains("Port"));
     assert!(doc.to_source().contains("HostKey"));
+}
+
+// --- Java .properties continuations -------------------------------------
+
+#[test]
+fn properties_lf_and_crlf_continuations_roundtrip_and_project() {
+    let lf = "greeting = hello \\\n    world \\\n\t!\nnext = ok\n";
+    let doc = parse_properties(lf).unwrap();
+    assert_eq!(doc.to_source(), lf);
+    assert_eq!(
+        doc.value_at("greeting"),
+        Some(Value::Str("hello world !".into()))
+    );
+    assert_eq!(doc.value_at("next"), Some(Value::Str("ok".into())));
+
+    let crlf = "greeting = hello \\\r\n  world\r\nnext = ok\r\n";
+    let doc_crlf = parse_properties(crlf).unwrap();
+    assert_eq!(doc_crlf.to_source(), crlf);
+    assert_eq!(
+        doc_crlf.value_at("greeting"),
+        Some(Value::Str("hello world".into()))
+    );
+    assert_eq!(doc_crlf.value_at("next"), Some(Value::Str("ok".into())));
+}
+
+#[test]
+fn properties_even_backslashes_and_comments_do_not_continue() {
+    // An even number of trailing backslashes escapes itself; does not continue.
+    let even = "path = C:\\\\temp\\\\\nnext = ok\n";
+    let doc = parse_properties(even).unwrap();
+    assert_eq!(doc.to_source(), even);
+    assert_eq!(
+        doc.value_at("path"),
+        Some(Value::Str("C:\\\\temp\\\\".into()))
+    );
+    assert_eq!(doc.value_at("next"), Some(Value::Str("ok".into())));
+
+    // A comment line ending in `\` must never eat the following entry line.
+    let comment = "# note ending with \\\nAPP=1\n! bang ending with \\\nB=2\n";
+    let doc_c = parse_properties(comment).unwrap();
+    assert_eq!(doc_c.to_source(), comment);
+    assert_eq!(doc_c.value_at("APP"), Some(Value::Str("1".into())));
+    assert_eq!(doc_c.value_at("B"), Some(Value::Str("2".into())));
+
+    // A trailing space after `\` cancels continuation in Java .properties.
+    let spaced = "a = foo\\ \nb = bar\n";
+    let doc_s = parse_properties(spaced).unwrap();
+    assert_eq!(doc_s.value_at("a"), Some(Value::Str("foo\\".into())));
+    assert_eq!(doc_s.value_at("b"), Some(Value::Str("bar".into())));
+}
+
+#[test]
+fn properties_odd_backslashes_keep_escaped_pairs_and_eof_safe() {
+    // Three backslashes before newline: one escaped pair `\\` stays, final `\` continues.
+    let three = "k = a\\\\\\\n  b\n";
+    let doc = parse_properties(three).unwrap();
+    assert_eq!(doc.to_source(), three);
+    assert_eq!(doc.value_at("k"), Some(Value::Str("a\\\\b".into())));
+
+    // File ending with a trailing backslash without a following line does not panic or duplicate.
+    let eof = "k = a\\\n  b\\";
+    let doc_eof = parse_properties(eof).unwrap();
+    assert_eq!(doc_eof.to_source(), eof);
+    assert_eq!(doc_eof.value_at("k"), Some(Value::Str("ab\\".into())));
+}
+
+#[test]
+fn env_and_envspaced_never_treat_backslash_as_continuation() {
+    // Windows paths in `.env` must remain strictly single-line.
+    let env_src = "DIR=C:\\temp\\\nNEXT=ok\n";
+    let doc = parse(env_src).unwrap();
+    assert_eq!(doc.to_source(), env_src);
+    assert_eq!(doc.value_at("DIR"), Some(Value::Str("C:\\temp\\".into())));
+    assert_eq!(doc.value_at("NEXT"), Some(Value::Str("ok".into())));
+
+    let spaced_src = "Dir C:\\temp\\\nNext ok\n";
+    let doc_s = parse_spaced(spaced_src).unwrap();
+    assert_eq!(doc_s.to_source(), spaced_src);
+    assert_eq!(doc_s.value_at("Dir"), Some(Value::Str("C:\\temp\\".into())));
+    assert_eq!(doc_s.value_at("Next"), Some(Value::Str("ok".into())));
 }

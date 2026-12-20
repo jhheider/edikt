@@ -99,7 +99,7 @@ pub(crate) fn single_key(path: &[Step]) -> Result<&str, EditError> {
 // --- extraction ---------------------------------------------------------
 
 /// Project the whole document to the commented value model.
-pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
+pub(crate) fn to_commented(root: &SyntaxNode, dialect: Dialect) -> Commented {
     let mut entries: Vec<(String, Commented)> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
 
@@ -114,7 +114,7 @@ pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
                             inline: None,
                             foot: Vec::new(),
                         },
-                        node: CommentedNode::Scalar(Value::Str(project::entry_value(&n))),
+                        node: CommentedNode::Scalar(Value::Str(project::entry_value(&n, dialect))),
                     },
                 ));
             }
@@ -175,7 +175,7 @@ pub fn emit_commented_with(
         crate::edit::check_key(&e.key, dialect)?;
         crate::edit::check_value(&e.value, dialect)?;
         let sep = match dialect {
-            Dialect::Punctuated => "=",
+            Dialect::Punctuated | Dialect::Properties => "=",
             Dialect::Spaced => " ",
         };
         out.push_str(&format!("{}{sep}{}\n", e.key, e.value));

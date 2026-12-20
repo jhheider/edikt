@@ -81,7 +81,7 @@ pub(crate) fn render_value(
     // selection is emitted from the annotated tree, so deduping the `Value`
     // alone warned and changed nothing in the output.
     let deduped;
-    if !matches!(target, Format::Env | Format::EnvSpaced)
+    if !matches!(target, Format::Env | Format::Properties | Format::EnvSpaced)
         && let Some(key) = edikt_core::convert::duplicate_key(value)
     {
         let w = format!("duplicate key `{key}` collapsed (kept the first)");
