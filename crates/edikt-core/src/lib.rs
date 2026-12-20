@@ -38,7 +38,9 @@ pub use comment::{CommentKind, Commented, CommentedNode, Comments, FlatEntry, fl
 pub use comment_edit::{apply_comment_mutation, line_index, split_comment_target};
 // Cross-crate plumbing for the format crates, not advertised as stable API.
 #[doc(hidden)]
-pub use comment_edit::{LineComment, place_line_comment, sanitize_comment_line};
+pub use comment_edit::{
+    LineComment, leading_banner, place_doc_comment, place_line_comment, sanitize_comment_line,
+};
 pub use document::{Document, check_doc_index};
 pub use error::EditError;
 pub use eval::{EvalError, eval, eval_with_comments, expand_delete_paths, expand_iter_paths};

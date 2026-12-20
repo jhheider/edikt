@@ -18,6 +18,7 @@ use crate::{edit, project};
 use edikt_core::wrap::{wrap_comment, wrap_width};
 use edikt_core::{
     CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
+    leading_banner, line_index, place_doc_comment, place_line_comment,
     sanitize_comment_line as sanitize,
 };
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value as TomlValue};
@@ -30,16 +31,42 @@ const STYLE: LineComment = LineComment {
 
 // --- in-place comment write-back ---------------------------------------
 
-/// Set the `kind` comment on the node at `path` (a value prefix, no `#` step)
-/// to `text`, format-preserving. Head comments wrap to the document's width;
-/// inline never wraps. Foot and document-level (`.#`) are follow-ups.
+/// Set the `kind` comment on the node at `path` (empty = document-level `.#`)
+/// to `text`, format-preserving. Head and foot comments wrap to the document's
+/// width; inline never wraps.
 pub(crate) fn set_node_comment(
     doc: &mut DocumentMut,
     path: &[Step],
     kind: CommentKind,
     text: &str,
 ) -> Result<Vec<String>, EditError> {
-    let width = wrap_width(&doc.to_string());
+    let source = doc.to_string();
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Err(EditError::new(
+                "a document has no inline comment; use `.#` or `.#.foot`",
+            ));
+        }
+        let updated = place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            Some(text),
+            true,
+        );
+        *doc = updated
+            .parse::<DocumentMut>()
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(Vec::new());
+    }
+    if matches!(kind, CommentKind::Foot) {
+        let updated = edit_node_foot(doc, path, Some(text))?;
+        *doc = updated
+            .parse::<DocumentMut>()
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(Vec::new());
+    }
+    let width = wrap_width(&source);
     write_comment(doc, path, kind, Some((text, width)))
 }
 
@@ -49,7 +76,82 @@ pub(crate) fn delete_node_comment(
     path: &[Step],
     kind: CommentKind,
 ) -> Result<(), EditError> {
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Ok(());
+        }
+        let updated = place_doc_comment(
+            &doc.to_string(),
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            true,
+        );
+        *doc = updated
+            .parse::<DocumentMut>()
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(());
+    }
+    if matches!(kind, CommentKind::Foot) {
+        let Ok(updated) = edit_node_foot(doc, path, None) else {
+            return Ok(());
+        };
+        *doc = updated
+            .parse::<DocumentMut>()
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(());
+    }
     write_comment(doc, path, kind, None).map(|_| ())
+}
+
+/// Edit a node-level `foot` comment by temporarily tagging the node's decor
+/// suffix with a sentinel to locate its exact line in the serialized document,
+/// then splicing with `place_line_comment`.
+fn edit_node_foot(
+    doc: &mut DocumentMut,
+    path: &[Step],
+    text: Option<&str>,
+) -> Result<String, EditError> {
+    const SENTINEL: &str = " # __EDIKT_FOOT_SENTINEL_7F3A__";
+    let mut probe = doc.clone();
+    let target_decor = node_suffix_decor(&mut probe, path)?;
+    target_decor.set_suffix(SENTINEL);
+    let probed = probe.to_string();
+    let pos = probed
+        .find(SENTINEL)
+        .ok_or_else(|| EditError::new("cannot place a foot comment on this TOML node"))?;
+    let line = line_index(&probed, pos);
+    let source = doc.to_string();
+    Ok(place_line_comment(&source, line, false, "", &STYLE, text))
+}
+
+fn node_suffix_decor<'a>(
+    doc: &'a mut DocumentMut,
+    path: &[Step],
+) -> Result<&'a mut toml_edit::Decor, EditError> {
+    if let [parent @ .., Step::Field(key), Step::Index(n)] = path {
+        let current = walk(doc.as_table_mut(), parent)?;
+        let t = element(current, key, *n)?;
+        return Ok(t.decor_mut());
+    }
+    let Some((Step::Field(key), parent)) = path.split_last() else {
+        return Err(EditError::new("TOML comment paths are object keys"));
+    };
+    let current = walk(doc.as_table_mut(), parent)?;
+    let item = current
+        .get_mut(key)
+        .ok_or_else(|| EditError::new(format!("no key `{key}`")))?;
+    match item {
+        Item::Value(v) => Ok(v.decor_mut()),
+        Item::Table(t) if !t.is_implicit() && !t.is_dotted() => Ok(t.decor_mut()),
+        Item::ArrayOfTables(_) => Err(EditError::new(format!(
+            "`{key}` is an array of tables; comment one of its elements (`.{key}[0].#.foot`)"
+        ))),
+        _ => Err(EditError::new(format!(
+            "`{}` has no header line to place a foot comment below",
+            show(path)
+        ))),
+    }
 }
 
 /// Shared navigation + decor write. `set` is `Some((text, width))` to set/wrap,
@@ -60,16 +162,6 @@ fn write_comment(
     kind: CommentKind,
     set: Option<(&str, usize)>,
 ) -> Result<Vec<String>, EditError> {
-    if matches!(kind, CommentKind::Foot) {
-        return Err(EditError::new(
-            "setting a foot comment isn't supported for TOML yet",
-        ));
-    }
-    if path.is_empty() {
-        return Err(EditError::new(
-            "document-level (`.#`) comment editing for TOML is a follow-up",
-        ));
-    }
     // TOML keys sit at column 0 (even inside a table); indent = 0.
     let block = |existing: &str| match set {
         Some((text, width)) => rebuild_head(existing, &wrap_comment(text, width, 0, 2)),
@@ -330,10 +422,21 @@ fn rebuild_head(existing: &str, wrapped: &[String]) -> String {
 
 /// Project the whole document to the commented value model.
 pub(crate) fn to_commented(doc: &DocumentMut) -> Commented {
+    let banner = leading_banner(&doc.to_string(), &STYLE);
     let mut root = Commented {
-        comments: Comments::default(),
+        comments: Comments {
+            head: banner.clone(),
+            ..Comments::default()
+        },
         node: table_node(doc.as_table()),
     };
+    if !banner.is_empty()
+        && let CommentedNode::Object(entries) = &mut root.node
+        && let Some((_, first)) = entries.first_mut()
+        && first.comments.head.starts_with(&banner)
+    {
+        first.comments.head.drain(0..banner.len());
+    }
     let trailing = own_line_comments(raw(doc.trailing().as_str()));
     if !trailing.is_empty() {
         root.attach_trailing_foot(trailing);

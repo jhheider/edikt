@@ -887,16 +887,8 @@ fn document_trait_surface() {
 
 #[test]
 fn comment_write_errors() {
-    // Foot comments aren't supported yet on TOML.
-    assert_eq!(
-        cedit_err("k = 1\n", ".k.#.foot = \"x\""),
-        "setting a foot comment isn't supported for TOML yet"
-    );
-    // Document-level (`.#`) editing is a follow-up.
-    assert_eq!(
-        cedit_err("k = 1\n", ".# = \"banner\""),
-        "document-level (`.#`) comment editing for TOML is a follow-up"
-    );
+    // Document-level inline comments don't exist.
+    assert!(cedit_err("k = 1\n", ".#.inline = \"x\"").contains("no inline comment"));
     // An index steps only into an array of tables.
     assert_eq!(
         cedit_err("[a]\nx = 1\n", ".a[0].b.# = \"note\""),
@@ -906,6 +898,23 @@ fn comment_write_errors() {
         cedit_err("a = [1]\n", ".a[0].# = \"note\""),
         "`a` is not an array of tables; TOML comment paths index only `[[a]]` elements"
     );
+}
+
+#[test]
+fn doc_level_and_foot_comments_work() {
+    let added = cedit("k = 1\n", r#".# = "banner""#);
+    assert_eq!(added, "# banner\n\nk = 1\n");
+    let c = parse(&added).unwrap().to_commented().unwrap();
+    assert_eq!(
+        edikt_core::eval_with_comments(&parse_expr(".#").unwrap(), &c).unwrap(),
+        vec![Value::Str("banner".into())]
+    );
+    assert_eq!(cedit(&added, "del(.#)"), "k = 1\n");
+    assert_eq!(cedit("k = 1\n", r#".#.foot = "eof""#), "k = 1\n# eof\n");
+    // Node-level foot comment.
+    let with_foot = cedit("a = 1\nb = 2\n", r#".a.#.foot = "after a""#);
+    assert_eq!(with_foot, "a = 1\n# after a\nb = 2\n");
+    assert_eq!(cedit(&with_foot, "del(.a.#.foot)"), "a = 1\nb = 2\n");
 }
 
 #[test]
@@ -958,10 +967,10 @@ fn comments_on_array_of_tables_elements() {
         cedit_err(src, ".items[5].# = \"x\""),
         "`items[5]` is out of range (length 2)"
     );
-    // The foot slot is unsupported here as on every TOML target.
+    // The foot slot works on array-of-tables headers too.
     assert_eq!(
-        cedit_err(src, ".items[0].#.foot = \"x\""),
-        "setting a foot comment isn't supported for TOML yet"
+        cedit(src, ".items[0].#.foot = \"after header\""),
+        "[[items]]\n# after header\nid = \"a\"\n\n[[items]]\n# old\nid = \"b\"\n"
     );
 }
 

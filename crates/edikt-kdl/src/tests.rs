@@ -708,9 +708,9 @@ fn emits_float_and_null_scalars() {
 // --- comments.rs: unsupported foot, inline delete, CRLF ---------------
 
 #[test]
-fn foot_comment_edits_are_unsupported() {
-    assert!(cedit_err("n 1\n", ".n.#.foot = \"x\"").contains("foot comment isn't supported"));
-    assert!(cedit_err("n 1\n", "del(.n.#.foot)").contains("foot comment isn't supported"));
+fn foot_comment_edits_work() {
+    assert_eq!(cedit("n 1\n", ".n.#.foot = \"x\""), "n 1\n// x\n");
+    assert_eq!(cedit("n 1\n// x\n", "del(.n.#.foot)"), "n 1\n");
 }
 
 #[test]
@@ -763,8 +763,9 @@ fn inline_comment_keeps_crlf_line_ending() {
 
 #[test]
 fn comment_target_resolution_errors() {
-    // Document-level `.#` editing isn't wired for KDL yet.
-    assert!(cedit_err("a 1\n", ".# = \"banner\"").contains("document-level"));
+    // Document-level `.#` editing works on KDL.
+    assert_eq!(cedit("a 1\n", ".# = \"banner\""), "// banner\n\na 1\n");
+    assert!(cedit_err("a 1\n", ".#.inline = \"x\"").contains("no inline comment"));
     // A missing node.
     assert!(cedit_err("a 1\n", ".nope.# = \"x\"").contains("no node `nope`"));
     // An out-of-range occurrence index.

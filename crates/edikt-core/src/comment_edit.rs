@@ -6,39 +6,67 @@
 use crate::{CommentKind, Document, EditError, Expr, Step, Value, eval, eval_paths};
 
 /// Apply a comment-mutation expression via the document's comment write
-/// methods, returning any warnings (layout expansion, kind remap). Comment-free
-/// mutations never reach here; the CLI routes on [`Expr::has_comment`].
+/// methods, returning any warnings (layout expansion, kind remap, skipped
+/// documents in `select`). Comment-free mutations never reach here; the CLI
+/// routes on [`Expr::has_comment`].
 pub fn apply_comment_mutation(
     doc: &mut dyn Document,
     expr: &Expr,
 ) -> Result<Vec<String>, EditError> {
     let mut warnings = Vec::new();
-    apply_inner(doc, expr, &mut warnings)?;
+    apply_inner(doc, expr, None, &mut warnings)?;
     Ok(warnings)
 }
 
 fn apply_inner(
     doc: &mut dyn Document,
     expr: &Expr,
+    scope: Option<usize>,
     warnings: &mut Vec<String>,
 ) -> Result<(), EditError> {
+    // Document-level `^dN | body`: strict index check, then scope body to doc N.
+    if let Expr::DocSelect(idx, body) = expr {
+        let count = doc.to_values().len();
+        crate::check_doc_index(*idx, count)?;
+        return apply_inner(doc, body, Some(*idx), warnings);
+    }
+
+    // Document-level `select(pred) | body`: evaluate `pred` against each
+    // document (within `scope` if already narrowed) and apply `body` to matches.
+    if scope.is_none()
+        && let Some((pred, inner)) = peel_doc_select(expr)
+    {
+        let values = doc.to_values();
+        for (idx, val) in values.iter().enumerate() {
+            match doc_matches(pred, val) {
+                Ok(true) => apply_inner(doc, &inner, Some(idx), warnings)?,
+                Ok(false) => {}
+                Err(e) => warnings.push(format!("select skipped document {idx}: {e}")),
+            }
+        }
+        return Ok(());
+    }
+
     match expr {
         Expr::Pipe(a, b) => {
-            apply_inner(doc, a, warnings)?;
-            apply_inner(doc, b, warnings)
+            apply_inner(doc, a, scope, warnings)?;
+            apply_inner(doc, b, scope, warnings)
         }
-        // Bulk: transform / clear every comment in the document.
+        // Bulk: transform / clear every comment in the document (or scoped doc).
         Expr::UpdateAssign(lhs, rhs) | Expr::AddAssign(lhs, rhs) if is_comments_stream(lhs) => {
             let append = matches!(expr, Expr::AddAssign(..));
-            bulk_edit(doc, rhs, append, warnings)
+            bulk_edit(doc, scope, rhs, append, warnings)
         }
         Expr::Assign(lhs, rhs) | Expr::UpdateAssign(lhs, rhs) | Expr::AddAssign(lhs, rhs) => {
-            let (targets, kind) = comment_targets(doc, lhs)?;
+            let (targets, kind) = comment_targets(doc, scope, lhs)?;
             // `=` and `+=` evaluate their right side once, against the whole
-            // document, as a value edit does.
+            // document (or scoped document), as a value edit does.
             let whole = match expr {
                 Expr::UpdateAssign(..) => None,
-                _ => Some(eval_text(rhs, &doc.to_value())?),
+                _ => {
+                    let input = scope_value(doc, scope);
+                    Some(eval_text(rhs, &input)?)
+                }
             };
             for (di, prefix) in targets {
                 // `|=` sees the current comment (or "" if absent) as `.`.
@@ -60,37 +88,50 @@ fn apply_inner(
                 return Err(EditError::new("del(...) takes one argument"));
             }
             if is_comments_stream(&args[0]) {
-                return bulk_delete(doc);
+                return bulk_delete(doc, scope);
             }
-            let (targets, kind) = comment_targets(doc, &args[0])?;
-            if targets.iter().any(|(di, _)| di.is_some()) && doc.to_values().len() > 1 {
-                // `delete_comment` has no per-document form, and a concrete
-                // path from one document may name a comment in another.
-                return Err(EditError::new(
-                    "deleting a comment through a path expression isn't supported \
-                     on a multi-document stream yet; use a plain path like `del(.a.#)`",
-                ));
-            }
-            for (_, prefix) in targets {
-                doc.delete_comment(&prefix, kind)?;
+            let (targets, kind) = comment_targets(doc, scope, &args[0])?;
+            for (di, prefix) in targets {
+                match di {
+                    Some(di) => doc.delete_comment_in_doc(di, &prefix, kind)?,
+                    None => doc.delete_comment(&prefix, kind)?,
+                }
             }
             Ok(())
         }
-        // Document selection with a comment edit: comment edits already apply
-        // to every document, and per-document comment editing is a follow-up.
-        // Name that, rather than falling through to the generic error below.
-        Expr::DocSelect(..) => Err(EditError::new(
-            "`^dN` document selection isn't supported with comment edits yet; \
-             a comment edit already applies to every document of the stream",
-        )),
-        Expr::Call(name, _) if name == "select" => Err(EditError::new(
-            "`select(...)` targeting isn't supported with comment edits yet; \
-             a comment edit already applies to every document of the stream",
-        )),
         _ => Err(EditError::new(
             "unsupported comment edit - use `.path.# = ...`, `|=`, `+=`, `del(.path.#)`, \
              or the bulk `comments |= ...` / `del(comments)`",
         )),
+    }
+}
+
+/// Peel a leading document-level `select(pred)` stage off a pipe chain.
+fn peel_doc_select(expr: &Expr) -> Option<(&Expr, Expr)> {
+    let Expr::Pipe(left, right) = expr else {
+        return None;
+    };
+    match left.as_ref() {
+        Expr::Call(name, args) if name == "select" && args.len() == 1 => {
+            Some((&args[0], (**right).clone()))
+        }
+        Expr::Pipe(..) => {
+            let (pred, rest) = peel_doc_select(left)?;
+            Some((pred, Expr::Pipe(Box::new(rest), right.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Does document value `val` satisfy `pred`?
+fn doc_matches(pred: &Expr, val: &Value) -> Result<bool, EditError> {
+    Ok(eval(pred, val)?.into_iter().any(|v| v.is_truthy()))
+}
+
+fn scope_value(doc: &dyn Document, scope: Option<usize>) -> Value {
+    match scope {
+        Some(di) => doc.to_values().into_iter().nth(di).unwrap_or(Value::Null),
+        None => doc.to_value(),
     }
 }
 
@@ -104,20 +145,20 @@ fn is_comments_stream(expr: &Expr) -> bool {
 /// paths stay valid as each write lands (logical, not byte-based).
 fn bulk_edit(
     doc: &mut dyn Document,
+    scope: Option<usize>,
     rhs: &Expr,
     append: bool,
     warnings: &mut Vec<String>,
 ) -> Result<(), EditError> {
-    // Each new comment derives from that comment's own text, so a multi-document
-    // stream needs per-document scoping: snapshot every document's comment
-    // targets first (paths stay valid as writes land, logical not byte-based),
-    // then transform each within its own document.
     let all = doc.to_commented_all();
     if all.is_empty() {
         return Err(EditError::new("this format has no comments"));
     }
     let mut targets = Vec::new();
     for (doc_idx, commented) in all.iter().enumerate() {
+        if scope.is_some_and(|s| s != doc_idx) {
+            continue;
+        }
         for (steps, kind, current) in commented.comment_targets() {
             targets.push((doc_idx, steps, kind, current));
         }
@@ -125,7 +166,8 @@ fn bulk_edit(
     for (doc_idx, steps, kind, current) in targets {
         let text = if append {
             let mut t = current;
-            t.push_str(&eval_text(rhs, &doc.to_value())?);
+            let input = scope_value(doc, Some(doc_idx));
+            t.push_str(&eval_text(rhs, &input)?);
             t
         } else {
             eval_text(rhs, &Value::Str(current))?
@@ -135,17 +177,18 @@ fn bulk_edit(
     Ok(())
 }
 
-/// `del(comments)`: remove every comment in every document. Deleting a comment
-/// path that a given document lacks is a no-op there, so enumerating the union
-/// of all documents' comment paths and deleting each clears the whole stream.
-fn bulk_delete(doc: &mut dyn Document) -> Result<(), EditError> {
+/// `del(comments)`: remove every comment in every document (or scoped doc).
+fn bulk_delete(doc: &mut dyn Document, scope: Option<usize>) -> Result<(), EditError> {
     let all = doc.to_commented_all();
     if all.is_empty() {
         return Err(EditError::new("this format has no comments"));
     }
-    for commented in &all {
+    for (doc_idx, commented) in all.iter().enumerate() {
+        if scope.is_some_and(|s| s != doc_idx) {
+            continue;
+        }
         for (steps, kind, _) in commented.comment_targets() {
-            doc.delete_comment(&steps, kind)?;
+            doc.delete_comment_in_doc(doc_idx, &steps, kind)?;
         }
     }
     Ok(())
@@ -158,20 +201,14 @@ type Target = (Option<usize>, Vec<Step>);
 
 /// A comment edit's targets: the nodes whose `kind` comment it edits, each
 /// with the document it was resolved in.
-///
-/// A plain path (`.a.b.#`) is one target, `None`: the format applies it as it
-/// always has. A path expression ending in a comment step
-/// (`(.xs[] | select(.id == "b") | .n.#)`, #109) resolves its value part
-/// against each document to concrete paths, exactly as a value edit through
-/// a path expression does (#88), and each becomes a target in its own
-/// document. Resolving to nothing is a no-op.
 fn comment_targets(
     doc: &dyn Document,
+    scope: Option<usize>,
     lhs: &Expr,
 ) -> Result<(Vec<Target>, CommentKind), EditError> {
     if let Some(steps) = lhs.as_path() {
         let (prefix, kind) = split_comment(steps)?;
-        return Ok((vec![(None, prefix.to_vec())], kind));
+        return Ok((vec![(scope, prefix.to_vec())], kind));
     }
     let (value_part, kind) = split_comment_target(lhs).ok_or_else(|| {
         EditError::new(
@@ -181,6 +218,9 @@ fn comment_targets(
     })?;
     let mut targets = Vec::new();
     for (di, value) in doc.to_values().iter().enumerate() {
+        if scope.is_some_and(|s| s != di) {
+            continue;
+        }
         for path in eval_paths(&value_part, value)? {
             targets.push((Some(di), path));
         }
@@ -367,9 +407,126 @@ pub fn place_line_comment(
     lines.concat()
 }
 
+/// Extract a document-level leading comment banner: contiguous comment lines
+/// at the top of `source` that are separated from any following content by a
+/// blank line (or run to EOF).
+pub fn leading_banner(source: &str, style: &LineComment) -> Vec<String> {
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let mut end = 0;
+    let mut out = Vec::new();
+    while end < lines.len() {
+        let content = lines[end].trim_end_matches(['\n', '\r']);
+        if let Some(text) = style.comment_text(content) {
+            out.push(text);
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if end > 0 && (end == lines.len() || lines[end].trim().is_empty()) {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
 /// The 0-based line index containing byte offset `at`.
 pub fn line_index(source: &str, at: usize) -> usize {
     source[..at.min(source.len())].matches('\n').count()
+}
+
+/// Place (or clear) a document-level comment block at the start (`is_head`) or
+/// end (foot) of `source`.
+///
+/// When `is_head && blank_separator`, a document banner is separated from any
+/// following content by a blank line (so it stays distinct from a comment
+/// attached directly to the first key/table in line-oriented formats). When
+/// `!is_head` (foot), contiguous trailing comment lines at EOF are replaced,
+/// preserving whether the file ended with a newline.
+pub fn place_doc_comment(
+    source: &str,
+    is_head: bool,
+    style: &LineComment,
+    text: Option<&str>,
+    blank_separator: bool,
+) -> String {
+    let eol = crate::text::dominant(source);
+    let mut lines: Vec<String> = if source.is_empty() {
+        Vec::new()
+    } else {
+        source.split_inclusive('\n').map(str::to_string).collect()
+    };
+    let is_comment = |l: &str| style.is_comment_line(l.trim_end_matches(['\n', '\r']));
+    let is_blank = |l: &str| l.trim().is_empty();
+    let wrapped = text.map(|t| {
+        let width = crate::wrap::wrap_width(source);
+        crate::wrap::wrap_comment(t, width, 0, style.delim.len())
+    });
+    let delim = style.delim;
+    let mut block: Vec<String> = wrapped
+        .into_iter()
+        .flatten()
+        .map(|l| format!("{delim}{l}{eol}"))
+        .collect();
+
+    if is_head {
+        // Count leading comment lines.
+        let mut end = 0;
+        while end < lines.len() && is_comment(&lines[end]) {
+            end += 1;
+        }
+        let has_banner = if blank_separator {
+            end > 0 && (end == lines.len() || is_blank(&lines[end]))
+        } else {
+            end > 0
+        };
+        let replace_end = if has_banner {
+            if blank_separator && end < lines.len() && is_blank(&lines[end]) {
+                end + 1
+            } else {
+                end
+            }
+        } else {
+            0
+        };
+        let has_content_after = replace_end < lines.len();
+        if !block.is_empty() && blank_separator && has_content_after {
+            block.push(eol.to_string());
+        }
+        lines.splice(0..replace_end, block);
+        return lines.concat();
+    }
+
+    // Foot: contiguous comment lines at EOF.
+    let mut start = lines.len();
+    while start > 0 && is_comment(&lines[start - 1]) {
+        start -= 1;
+    }
+    let had_eof_no_nl = lines
+        .last()
+        .is_some_and(|l| crate::text::ending_of(l).is_empty());
+    if start == lines.len() {
+        // Inserting a new foot comment below existing content.
+        if let Some(last) = lines.last_mut()
+            && crate::text::ending_of(last).is_empty()
+            && let Some(b_last) = block.last_mut()
+        {
+            last.push_str(eol);
+            b_last.truncate(b_last.len() - eol.len());
+        }
+    } else if had_eof_no_nl {
+        match block.last_mut() {
+            Some(b_last) => b_last.truncate(b_last.len() - eol.len()),
+            None if start > 0 => {
+                let prev = &mut lines[start - 1];
+                let kept = prev.trim_end_matches(['\n', '\r']).len();
+                prev.truncate(kept);
+            }
+            None => {}
+        }
+    }
+    lines.splice(start..lines.len(), block);
+    lines.concat()
 }
 
 /// The current text of the comment at `prefix`/`kind`, if any: in document
@@ -484,5 +641,53 @@ mod tests {
         // Not a comment target.
         assert!(split_comment_target(&p(".items[] | .n")).is_none());
         assert!(split_comment_target(&p(".a.# | ascii_upcase")).is_none());
+    }
+
+    #[test]
+    fn leading_banner_requires_blank_separator_or_eof() {
+        assert_eq!(leading_banner("# a\n# b\n\nk=1\n", &HASH), vec!["a", "b"]);
+        assert_eq!(leading_banner("# only\n", &HASH), vec!["only"]);
+        assert!(leading_banner("# attached\nk=1\n", &HASH).is_empty());
+        assert!(leading_banner("k=1\n", &HASH).is_empty());
+    }
+
+    #[test]
+    fn place_doc_comment_handles_banner_foot_crlf_and_eof() {
+        // Banner with blank separator (line-oriented formats).
+        assert_eq!(
+            place_doc_comment("A=1\n", true, &HASH, Some("top"), true),
+            "# top\n\nA=1\n"
+        );
+        assert_eq!(
+            place_doc_comment("# old\n\nA=1\n", true, &HASH, Some("new"), true),
+            "# new\n\nA=1\n"
+        );
+        assert_eq!(
+            place_doc_comment("# old\n\nA=1\n", true, &HASH, None, true),
+            "A=1\n"
+        );
+        // Does not clobber a comment attached directly to the first line.
+        assert_eq!(
+            place_doc_comment("# attached\nA=1\n", true, &HASH, Some("top"), true),
+            "# top\n\n# attached\nA=1\n"
+        );
+        // Without blank separator (JSONC).
+        assert_eq!(
+            place_doc_comment("{\n}\n", true, &HASH, Some("top"), false),
+            "# top\n{\n}\n"
+        );
+        // Foot preserves CRLF and missing final newline.
+        assert_eq!(
+            place_doc_comment("A=1\r\n", false, &HASH, Some("end"), true),
+            "A=1\r\n# end\r\n"
+        );
+        assert_eq!(
+            place_doc_comment("A=1", false, &HASH, Some("end"), true),
+            "A=1\n# end"
+        );
+        assert_eq!(
+            place_doc_comment("A=1\n# old", false, &HASH, None, true),
+            "A=1"
+        );
     }
 }

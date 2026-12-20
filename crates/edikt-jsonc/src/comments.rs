@@ -11,7 +11,7 @@ use crate::project;
 use crate::syntax::{Sk, SyntaxNode};
 use edikt_core::{
     CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
-    line_index, place_line_comment, sanitize_comment_line as sanitize,
+    line_index, place_doc_comment, place_line_comment, sanitize_comment_line as sanitize,
 };
 use rowan::NodeOrToken;
 
@@ -23,18 +23,35 @@ const STYLE: LineComment = LineComment {
     delim: "// ",
 };
 
-/// Set the `kind` comment on the member/element at `path`, format-preserving.
-/// Head/foot go on own lines around it; inline after its value. A compact
-/// (single-line) container can't hold an own-line comment without expanding -
-/// that reflow lands in a follow-up, so it errors here.
+/// Set the `kind` comment on the member/element (or document root `.#`) at
+/// `path`, format-preserving. Head/foot go on own lines around it; inline after
+/// its value. A compact (single-line) container can't hold an own-line comment
+/// without expanding - that reflow lands in a follow-up, so it errors here.
 pub(crate) fn set_node_comment(
     root: &SyntaxNode,
     path: &[Step],
     kind: CommentKind,
     text: &str,
 ) -> Result<(String, Vec<String>), EditError> {
-    let target = resolve_target(root, path)?;
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Err(EditError::new(
+                "a document has no inline comment; use `.#` or `.#.foot`",
+            ));
+        }
+        return Ok((
+            place_doc_comment(
+                &source,
+                matches!(kind, CommentKind::Head),
+                &STYLE,
+                Some(text),
+                false,
+            ),
+            Vec::new(),
+        ));
+    }
+    let target = resolve_target(root, path)?;
     let start: usize = target.text_range().start().into();
     let end: usize = target.text_range().end().into();
     let line_start = edikt_core::text::line_start(&source, start);
@@ -61,13 +78,26 @@ pub(crate) fn set_node_comment(
     Ok((out, Vec::new()))
 }
 
-/// Delete the `kind` comment on the member/element at `path` (a miss is a no-op).
+/// Delete the `kind` comment on the member/element (or document root `.#`) at
+/// `path` (a miss is a no-op).
 pub(crate) fn delete_node_comment(
     root: &SyntaxNode,
     path: &[Step],
     kind: CommentKind,
 ) -> Result<String, EditError> {
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Ok(source);
+        }
+        return Ok(place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            false,
+        ));
+    }
     let Ok(target) = resolve_target(root, path) else {
         return Ok(source);
     };

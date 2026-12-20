@@ -331,13 +331,23 @@ fn a_bare_query_is_not_a_mutation() {
 // --- comment paths: document-level and nested are refused ---------------
 
 #[test]
-fn comment_document_banner_is_a_followup() {
+fn comment_document_banner_sets_replaces_and_deletes() {
+    let added = cedit("A=1\n", r#".# = "banner""#);
+    assert_eq!(added, "# banner\n\nA=1\n");
+    let c = parse(&added).unwrap().to_commented().unwrap();
+    assert_eq!(
+        edikt_core::eval_with_comments(&parse_expr(".#").unwrap(), &c).unwrap(),
+        vec![Value::Str("banner".into())]
+    );
+    assert_eq!(cedit(&added, r#".# = "updated""#), "# updated\n\nA=1\n");
+    assert_eq!(cedit(&added, "del(.#)"), "A=1\n");
+    assert_eq!(cedit("A=1\n", r#".#.foot = "eof""#), "A=1\n# eof\n");
     let mut doc = parse("A=1\n").unwrap();
     let err =
-        edikt_core::apply_comment_mutation(&mut doc, &parse_expr(r#".# = "banner""#).unwrap())
+        edikt_core::apply_comment_mutation(&mut doc, &parse_expr(r#".#.inline = "x""#).unwrap())
             .unwrap_err()
             .to_string();
-    assert!(err.contains("document-level"), "got: {err}");
+    assert!(err.contains("no inline comments"), "got: {err}");
 }
 
 #[test]

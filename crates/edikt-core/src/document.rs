@@ -128,6 +128,19 @@ pub trait Document {
         let _ = doc;
         self.set_comment(path, kind, text)
     }
+
+    /// Delete the `kind` comment at `path`, scoped to a **single document** of
+    /// a multi-document stream. Single-document formats ignore `doc` and call
+    /// [`Document::delete_comment`].
+    fn delete_comment_in_doc(
+        &mut self,
+        doc: usize,
+        path: &[Step],
+        kind: CommentKind,
+    ) -> Result<(), EditError> {
+        let _ = doc;
+        self.delete_comment(path, kind)
+    }
 }
 
 /// Check a `^dN` selector against a stream of `count` documents. `^dN` names one

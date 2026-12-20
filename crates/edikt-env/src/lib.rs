@@ -197,8 +197,7 @@ impl Document for Env {
         kind: edikt_core::CommentKind,
         text: &str,
     ) -> Result<Vec<String>, EditError> {
-        let key = comments::single_key(path)?;
-        let (source, warnings) = comments::set_key_comment(&self.root, key, kind, text)?;
+        let (source, warnings) = comments::set_target_comment(&self.root, path, kind, text)?;
         self.root = SyntaxNode::new_root(parser::build(&source, self.dialect));
         Ok(warnings)
     }
@@ -207,8 +206,7 @@ impl Document for Env {
         path: &[edikt_core::Step],
         kind: edikt_core::CommentKind,
     ) -> Result<(), EditError> {
-        let key = comments::single_key(path)?;
-        let source = comments::delete_key_comment(&self.root, key, kind)?;
+        let source = comments::delete_target_comment(&self.root, path, kind)?;
         self.root = SyntaxNode::new_root(parser::build(&source, self.dialect));
         Ok(())
     }

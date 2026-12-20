@@ -9,29 +9,47 @@
 use crate::project;
 use edikt_core::wrap::{wrap_comment, wrap_width};
 use edikt_core::{
-    CommentKind, Commented, CommentedNode, Comments, EditError, Step, Value,
+    CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
+    leading_banner, line_index, place_doc_comment, place_line_comment,
     sanitize_comment_line as sanitize,
 };
 use kdl::{KdlDocument, KdlNode};
 
+/// A KDL comment line: `//`, after indent.
+const STYLE: LineComment = LineComment {
+    markers: &["//"],
+    delim: "// ",
+};
+
 // --- in-place comment write-back ---------------------------------------
 
-/// Set the `kind` comment on the node at `path` (a value prefix, no `#` step)
-/// to `text`, format-preserving. Head wraps to the document width; inline never
-/// wraps. Foot and document-level (`.#`) are follow-ups; comments attach to
-/// nodes, not properties/arguments.
+/// Set the `kind` comment on the node at `path` (empty = document-level `.#`)
+/// to `text`, format-preserving. Head and foot wrap to the document width;
+/// inline never wraps. Comments attach to nodes, not properties/arguments.
 pub(crate) fn set_node_comment(
     doc: &mut KdlDocument,
     path: &[Step],
     kind: CommentKind,
     text: &str,
 ) -> Result<Vec<String>, EditError> {
-    if matches!(kind, CommentKind::Foot) {
-        return Err(EditError::new(
-            "setting a foot comment isn't supported for KDL yet",
-        ));
-    }
     let source = doc.to_string();
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Err(EditError::new(
+                "a document has no inline comment; use `.#` or `.#.foot`",
+            ));
+        }
+        let updated = place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            Some(text),
+            true,
+        );
+        *doc = KdlDocument::parse(&updated)
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(Vec::new());
+    }
     let width = wrap_width(&source);
     let eol = edikt_core::text::dominant(&source);
     let node = resolve_node(doc, path)?;
@@ -50,7 +68,16 @@ pub(crate) fn set_node_comment(
                 .unwrap_or(eol);
             ensure_format(node).terminator = format!(" // {}{ending}", sanitize(text));
         }
-        CommentKind::Foot => unreachable!(),
+        CommentKind::Foot => {
+            let fresh = KdlDocument::parse(&source)
+                .map_err(|e| EditError::new(format!("internal: re-parsing KDL: {e}")))?;
+            let span = resolve_node_ref(&fresh, path)?.span();
+            let end = span.offset() + span.len().saturating_sub(1);
+            let line = line_index(&source, end);
+            let updated = place_line_comment(&source, line, false, &indent, &STYLE, Some(text));
+            *doc = KdlDocument::parse(&updated)
+                .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        }
     }
     Ok(Vec::new())
 }
@@ -61,10 +88,21 @@ pub(crate) fn delete_node_comment(
     path: &[Step],
     kind: CommentKind,
 ) -> Result<(), EditError> {
-    if matches!(kind, CommentKind::Foot) {
-        return Err(EditError::new(
-            "deleting a foot comment isn't supported for KDL yet",
-        ));
+    let source = doc.to_string();
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Ok(());
+        }
+        let updated = place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            true,
+        );
+        *doc = KdlDocument::parse(&updated)
+            .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        return Ok(());
     }
     let node = resolve_node(doc, path)?;
     let indent = leading_indent(node);
@@ -82,9 +120,55 @@ pub(crate) fn delete_node_comment(
                 .to_string();
             ensure_format(node).terminator = ending;
         }
-        CommentKind::Foot => unreachable!(),
+        CommentKind::Foot => {
+            let fresh = KdlDocument::parse(&source)
+                .map_err(|e| EditError::new(format!("internal: re-parsing KDL: {e}")))?;
+            let span = resolve_node_ref(&fresh, path)?.span();
+            let end = span.offset() + span.len().saturating_sub(1);
+            let line = line_index(&source, end);
+            let updated = place_line_comment(&source, line, false, &indent, &STYLE, None);
+            *doc = KdlDocument::parse(&updated)
+                .map_err(|e| EditError::new(format!("internal: re-parsing comment edit: {e}")))?;
+        }
     }
     Ok(())
+}
+
+/// Immutable twin of [`resolve_node`] for reading fresh spans.
+fn resolve_node_ref<'a>(doc: &'a KdlDocument, path: &[Step]) -> Result<&'a KdlNode, EditError> {
+    let Some((Step::Field(name), rest)) = path.split_first() else {
+        return Err(EditError::new("KDL comment paths are node names"));
+    };
+    let occ: Vec<usize> = (0..doc.nodes().len())
+        .filter(|&i| doc.nodes()[i].name().value() == name)
+        .collect();
+    if occ.is_empty() {
+        return Err(EditError::new(format!("no node `{name}`")));
+    }
+    let (idx, rest) = match rest.split_first() {
+        Some((Step::Index(i), r)) => {
+            let resolved = edikt_core::resolve_index(*i, occ.len())
+                .ok_or_else(|| EditError::new(format!("`{name}` index out of range")))?;
+            (occ[resolved], r)
+        }
+        _ => {
+            if occ.len() != 1 {
+                return Err(EditError::new(format!(
+                    "`{name}` is repeated: address one occurrence (.{name}[i])"
+                )));
+            }
+            (occ[0], rest)
+        }
+    };
+    if rest.is_empty() {
+        return Ok(&doc.nodes()[idx]);
+    }
+    let children = doc.nodes()[idx].children().ok_or_else(|| {
+        EditError::new(format!(
+            "`{name}` has no child nodes (comments attach to nodes)"
+        ))
+    })?;
+    resolve_node_ref(children, rest)
 }
 
 /// Resolve a value path to the `&mut KdlNode` it names (`.foo`, `.foo.child`,
@@ -170,7 +254,27 @@ fn line_ending(terminator: &str) -> &'static str {
 // --- extraction ------------------------------------------------------------
 
 pub(crate) fn to_commented(doc: &KdlDocument) -> Commented {
+    let banner = leading_banner(&doc.to_string(), &STYLE);
     let mut root = doc_commented(doc);
+    if !banner.is_empty() {
+        root.comments.head = banner.clone();
+        if let CommentedNode::Object(entries) = &mut root.node
+            && let Some((_, first)) = entries.first_mut()
+        {
+            match &mut first.node {
+                CommentedNode::Array(items) if !items.is_empty() => {
+                    if items[0].comments.head.starts_with(&banner) {
+                        items[0].comments.head.drain(0..banner.len());
+                    }
+                }
+                _ => {
+                    if first.comments.head.starts_with(&banner) {
+                        first.comments.head.drain(0..banner.len());
+                    }
+                }
+            }
+        }
+    }
     let foot = own_line_comments(doc.format().map(|f| f.trailing.as_str()).unwrap_or(""));
     if !foot.is_empty() {
         root.attach_trailing_foot(foot);

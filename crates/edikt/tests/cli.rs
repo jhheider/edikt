@@ -1689,20 +1689,67 @@ fn review_fix_multidoc_comment_ops_touch_every_document() {
 }
 
 #[test]
-fn review_fix_docselect_and_select_with_comments_error_clearly() {
-    // Finding C: `^dN`/`select` combined with a comment edit gave a misleading
-    // "use a comment path" error even when the user used one. Now it names the
-    // real limitation.
+fn review_fix_docselect_and_select_with_comments_work() {
     let s = "---\nkind: A  # one\n---\nkind: B  # two\n";
-    let (_o, e1, c1) = run(&["-t", "yaml", "^d1 | .kind.# = \"x\""], s);
-    assert_eq!(c1, 2);
-    assert!(e1.contains("^dN") && e1.contains("comment"), "got: {e1}");
-    let (_o, e2, c2) = run(
-        &["-t", "yaml", "select(.kind == \"A\") | .kind.# = \"x\""],
+    let (out1, err1, c1) = run(&["-t", "yaml", "^d1 | .kind.# = \"only B\""], s);
+    assert_eq!((c1, err1.as_str()), (0, ""));
+    assert!(!out1.contains("only B\nkind: A"), "got: {out1}");
+    assert!(out1.contains("# only B\nkind: B"), "got: {out1}");
+
+    let (out2, err2, c2) = run(
+        &[
+            "-t",
+            "yaml",
+            "select(.kind == \"A\") | .kind.# = \"only A\"",
+        ],
         s,
     );
-    assert_eq!(c2, 2);
-    assert!(e2.contains("select") && e2.contains("comment"), "got: {e2}");
+    assert_eq!((c2, err2.as_str()), (0, ""));
+    assert!(out2.contains("# only A\nkind: A"), "got: {out2}");
+    assert!(!out2.contains("only A\nkind: B"), "got: {out2}");
+
+    // Out-of-range ^dN is strict (exit 2).
+    let (_o, err3, c3) = run(&["-t", "yaml", "^d5 | .kind.# = \"x\""], s);
+    assert_eq!(c3, 2);
+    assert!(err3.contains("out of range"), "{err3}");
+
+    // Deleting a comment through a path expression on a multi-doc stream
+    // deletes only the matching document's comment.
+    let s_del = "---\nitems:\n  - id: a\n    # keep\n    n: 1\n---\nitems:\n  - id: a\n    # drop\n    n: 1\n";
+    let (out4, err4, c4) = run(
+        &[
+            "-t",
+            "yaml",
+            "^d1 | del(.items[] | select(.id == \"a\") | .n.#)",
+        ],
+        s_del,
+    );
+    assert_eq!((c4, err4.as_str()), (0, ""));
+    assert!(out4.contains("# keep"), "doc 0 untouched: {out4}");
+    assert!(!out4.contains("# drop"), "doc 1 deleted: {out4}");
+
+    // Document-level .# across jsonc, env, and kdl.
+    let (jc, err_j, cj) = run(&["-t", "jsonc", ".# = \"top\""], "{\n  \"a\": 1\n}\n");
+    assert_eq!((cj, err_j.as_str()), (0, ""));
+    assert_eq!(jc, "// top\n{\n  \"a\": 1\n}\n");
+    let (jq, _, _) = run(&["-t", "jsonc", ".#"], &jc);
+    assert_eq!(jq, "top\n");
+
+    let (ec, err_e, ce) = run(&["-t", "env", ".# = \"env banner\""], "A=1\n");
+    assert_eq!((ce, err_e.as_str()), (0, ""));
+    assert_eq!(ec, "# env banner\n\nA=1\n");
+    let (eq, _, _) = run(&["-t", "env", ".#"], &ec);
+    assert_eq!(eq, "env banner\n");
+
+    let (kc, err_k, ck) = run(&["-t", "kdl", ".# = \"kdl banner\""], "a 1\n");
+    assert_eq!((ck, err_k.as_str()), (0, ""));
+    assert_eq!(kc, "// kdl banner\n\na 1\n");
+    let (kq, _, _) = run(&["-t", "kdl", ".#"], &kc);
+    assert_eq!(kq, "kdl banner\n");
+
+    let (kf, err_kf, ckf) = run(&["-t", "kdl", ".a.#.foot = \"after a\""], "a 1\nb 2\n");
+    assert_eq!((ckf, err_kf.as_str()), (0, ""));
+    assert_eq!(kf, "a 1\n// after a\nb 2\n");
 }
 
 #[test]
@@ -2355,10 +2402,14 @@ fn a_comment_edit_through_a_path_expression() {
     );
     assert_eq!(code, 0, "{err}");
     assert_eq!(out, "a: 1\n---\n# two\na: 2\n");
-    // Deleting that way over a stream is refused, not guessed at.
-    let (out, err, code) = run(&["-t", "yaml", "del((.[] | select(. == 2)).#)"], stream);
-    assert_eq!((out.as_str(), code), ("", 2));
-    assert!(err.contains("multi-document stream"), "{err}");
+    // Deleting that way over a stream removes only the matching document's comment.
+    let commented_stream = "# one\na: 1\n---\n# two\na: 2\n";
+    let (out, err, code) = run(
+        &["-t", "yaml", "del((.[] | select(. == 2)).#)"],
+        commented_stream,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "# one\na: 1\n---\na: 2\n");
 
     // Something that isn't a path ending in `.#` is still refused.
     let (_o, err, code) = edit("(.items | length).# = \"x\"");

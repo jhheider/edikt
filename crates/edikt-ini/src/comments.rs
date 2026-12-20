@@ -7,7 +7,8 @@ use crate::project;
 use crate::syntax::{Sk, SyntaxNode};
 use edikt_core::{
     CommentKind, Commented, CommentedNode, Comments, EditError, LineComment, Step, Value,
-    flatten_commented, line_index, place_line_comment, sanitize_comment_line as sanitize,
+    flatten_commented, leading_banner, line_index, place_doc_comment, place_line_comment,
+    sanitize_comment_line as sanitize,
 };
 use rowan::NodeOrToken;
 
@@ -19,15 +20,33 @@ const STYLE: LineComment = LineComment {
     delim: "; ",
 };
 
-/// Set the `kind` comment on the node (entry or section header) at `path`.
+/// Set the `kind` comment on the node (entry, section header, or document
+/// root `.#`) at `path`.
 pub(crate) fn set_target_comment(
     root: &SyntaxNode,
     path: &[Step],
     kind: CommentKind,
     text: &str,
 ) -> Result<(String, Vec<String>), EditError> {
-    let target = resolve_target(root, path)?;
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Err(EditError::new(
+                "a document has no inline comment; use `.#` or `.#.foot`",
+            ));
+        }
+        return Ok((
+            place_doc_comment(
+                &source,
+                matches!(kind, CommentKind::Head),
+                &STYLE,
+                Some(text),
+                true,
+            ),
+            Vec::new(),
+        ));
+    }
+    let target = resolve_target(root, path)?;
     let start: usize = target.text_range().start().into();
     let indent = edikt_core::text::leading_indent(&source[start..]);
 
@@ -52,6 +71,18 @@ pub(crate) fn delete_target_comment(
     kind: CommentKind,
 ) -> Result<String, EditError> {
     let source = edikt_syntax::to_source(root);
+    if path.is_empty() {
+        if matches!(kind, CommentKind::Inline) {
+            return Ok(source);
+        }
+        return Ok(place_doc_comment(
+            &source,
+            matches!(kind, CommentKind::Head),
+            &STYLE,
+            None,
+            true,
+        ));
+    }
     let Ok(target) = resolve_target(root, path) else {
         return Ok(source);
     };
@@ -137,9 +168,14 @@ fn section_header(root: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
 // --- extraction ---------------------------------------------------------
 
 /// Project the whole document to the commented value model. Own-line comments
-/// attach to the next entry (or the next section's header); comments trailing
-/// the document attach as the last entry's foot.
+/// attach to the next entry (or the next section's header); a leading banner
+/// separated by a blank line attaches to the root; comments trailing the
+/// document attach as the last entry's foot.
 pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
+    let source = edikt_syntax::to_source(root);
+    let doc_head = leading_banner(&source, &STYLE);
+    let mut skip_banner = doc_head.len();
+
     let mut top: Vec<(String, Commented)> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
 
@@ -152,7 +188,7 @@ pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
                     inline: node_inline(&header),
                     foot: Vec::new(),
                 };
-                walk_body(&section, &mut entries, &mut pending);
+                walk_body(&section, &mut entries, &mut pending, &mut skip_banner);
                 top.push((
                     project::section_name(&header),
                     Commented {
@@ -162,12 +198,15 @@ pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
                 ));
             }
             // The headerless preamble: its entries are top-level.
-            None => walk_body(&section, &mut top, &mut pending),
+            None => walk_body(&section, &mut top, &mut pending, &mut skip_banner),
         }
     }
 
     let mut root_c = Commented {
-        comments: Comments::default(),
+        comments: Comments {
+            head: doc_head,
+            ..Comments::default()
+        },
         node: CommentedNode::Object(top),
     };
     if !pending.is_empty() {
@@ -178,7 +217,12 @@ pub(crate) fn to_commented(root: &SyntaxNode) -> Commented {
 
 /// Collect a section's entries, attaching pending own-line comments as each
 /// entry's head and in-entry comments as its inline.
-fn walk_body(section: &SyntaxNode, out: &mut Vec<(String, Commented)>, pending: &mut Vec<String>) {
+fn walk_body(
+    section: &SyntaxNode,
+    out: &mut Vec<(String, Commented)>,
+    pending: &mut Vec<String>,
+    skip_banner: &mut usize,
+) {
     for elem in section.children_with_tokens() {
         match elem {
             NodeOrToken::Node(n) if n.kind() == Sk::Entry => {
@@ -196,7 +240,11 @@ fn walk_body(section: &SyntaxNode, out: &mut Vec<(String, Commented)>, pending: 
                 ));
             }
             NodeOrToken::Token(t) if t.kind() == Sk::Comment => {
-                pending.push(STYLE.strip_marker(t.text()));
+                if *skip_banner > 0 {
+                    *skip_banner -= 1;
+                } else {
+                    pending.push(STYLE.strip_marker(t.text()));
+                }
             }
             _ => {}
         }
