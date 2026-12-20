@@ -725,3 +725,132 @@ fn nonfinite_number_literals() {
         Value::Int(7)
     );
 }
+
+#[test]
+fn vars_bind_and_undefined_errors() {
+    let vars = vec![
+        ("name".to_string(), Value::Str("edikt".into())),
+        ("n".to_string(), Value::Int(41)),
+        ("n".to_string(), Value::Int(42)), // last wins
+        ("cfg".to_string(), obj(&[("k", Value::Bool(true))])),
+    ];
+    let expr = parse("{name: $name, n: $n, k: $cfg.k}").unwrap();
+    let res = eval_with_vars(&expr, &Value::Null, &vars).unwrap();
+    assert_eq!(
+        res,
+        vec![obj(&[
+            ("name", Value::Str("edikt".into())),
+            ("n", Value::Int(42)),
+            ("k", Value::Bool(true)),
+        ])]
+    );
+    // Unbound variable errors cleanly.
+    let err = eval(&parse("$missing").unwrap(), &Value::Null)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("undefined variable `$missing`"), "{err}");
+    assert!(!parse("$x").unwrap().is_mutation());
+    assert!(!parse("$x").unwrap().projects_input());
+    assert!(!parse("$x").unwrap().has_comment());
+}
+
+#[test]
+fn new_jq_builtins() {
+    // keys_unsorted preserves document insertion order.
+    let o = obj(&[("z", Value::Int(1)), ("a", Value::Int(2))]);
+    assert_eq!(
+        one("keys_unsorted", &o),
+        Value::Array(vec![Value::Str("z".into()), Value::Str("a".into())])
+    );
+    assert_eq!(
+        one(
+            "keys_unsorted",
+            &Value::Array(vec![Value::Int(9), Value::Int(8)])
+        ),
+        Value::Array(vec![Value::Int(0), Value::Int(1)])
+    );
+
+    // not & empty.
+    assert_eq!(one("not", &Value::Bool(false)), Value::Bool(true));
+    assert_eq!(one("not", &Value::Null), Value::Bool(true));
+    assert_eq!(one("not", &Value::Int(0)), Value::Bool(false));
+    assert_eq!(one("not", &Value::Str("".into())), Value::Bool(false));
+    assert!(run("empty", &Value::Int(1)).is_empty());
+
+    // contains.
+    assert_eq!(
+        one(r#"contains("bar")"#, &Value::Str("foobar".into())),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        one(r#"contains("baz")"#, &Value::Str("foobar".into())),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        one(
+            r#"contains(["a", "c"])"#,
+            &Value::Array(vec![Value::Str("ab".into()), Value::Str("cd".into())])
+        ),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        one(
+            r#"contains({a: {x: 1}})"#,
+            &obj(&[
+                ("a", obj(&[("x", Value::Int(1)), ("y", Value::Int(2))])),
+                ("b", Value::Int(3)),
+            ])
+        ),
+        Value::Bool(true)
+    );
+    assert!(eval(&parse("contains(1)").unwrap(), &Value::Str("a".into())).is_err());
+
+    // any & all (0, 1, 2 arg forms).
+    let bs = Value::Array(vec![Value::Bool(false), Value::Bool(true)]);
+    assert_eq!(one("any", &bs), Value::Bool(true));
+    assert_eq!(one("all", &bs), Value::Bool(false));
+    let nums = Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(one("any(. > 2)", &nums), Value::Bool(true));
+    assert_eq!(one("all(. > 0)", &nums), Value::Bool(true));
+    assert_eq!(one("all(. > 1)", &nums), Value::Bool(false));
+    assert_eq!(one("any(.[]; . == 2)", &nums), Value::Bool(true));
+    assert_eq!(one("all(.[]; . < 10)", &nums), Value::Bool(true));
+
+    // sort & unique.
+    let unsorted = Value::Array(vec![
+        Value::Int(3),
+        Value::Int(1),
+        Value::Int(2),
+        Value::Int(1),
+        Value::Float(2.0),
+    ]);
+    assert_eq!(
+        one("sort", &unsorted),
+        Value::Array(vec![
+            Value::Int(1),
+            Value::Int(1),
+            Value::Int(2),
+            Value::Float(2.0),
+            Value::Int(3),
+        ])
+    );
+    assert_eq!(
+        one("unique", &unsorted),
+        Value::Array(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+    );
+
+    // to_entries & from_entries round-trip.
+    let entries = one("to_entries", &o);
+    assert_eq!(one("from_entries", &entries), o);
+    assert_eq!(
+        one(r#"[{name: "k", value: 7}] | from_entries"#, &Value::Null),
+        obj(&[("k", Value::Int(7))])
+    );
+    assert_eq!(
+        one(r#"to_entries"#, &Value::Array(vec![Value::Str("x".into())])),
+        Value::Array(vec![obj(&[
+            ("key", Value::Int(0)),
+            ("value", Value::Str("x".into())),
+        ])])
+    );
+}

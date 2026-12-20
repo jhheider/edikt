@@ -62,6 +62,44 @@ pub(crate) fn eval_call(name: &str, args: &[Expr], input: &Value) -> Result<Vec<
             arity(0)?;
             Ok(vec![keys(input)?])
         }
+        "keys_unsorted" => {
+            arity(0)?;
+            Ok(vec![keys_unsorted(input)?])
+        }
+        "not" => {
+            arity(0)?;
+            Ok(vec![Value::Bool(!input.is_truthy())])
+        }
+        "empty" => {
+            arity(0)?;
+            Ok(Vec::new())
+        }
+        "contains" => {
+            arity(1)?;
+            let mut out = Vec::new();
+            for other in eval(&args[0], input)? {
+                out.push(Value::Bool(contains(input, &other)?));
+            }
+            Ok(out)
+        }
+        "any" => eval_any_all(args, input, true),
+        "all" => eval_any_all(args, input, false),
+        "sort" => {
+            arity(0)?;
+            Ok(vec![sort_array(input)?])
+        }
+        "unique" => {
+            arity(0)?;
+            Ok(vec![unique_array(input)?])
+        }
+        "to_entries" => {
+            arity(0)?;
+            Ok(vec![to_entries(input)?])
+        }
+        "from_entries" => {
+            arity(0)?;
+            Ok(vec![from_entries(input)?])
+        }
         "type" => {
             arity(0)?;
             Ok(vec![Value::Str(input.type_name().to_string())])
@@ -336,12 +374,210 @@ fn keys(v: &Value) -> Result<Value, EvalError> {
     match v {
         Value::Object(m) => {
             let mut ks: Vec<String> = m.iter().map(|(k, _)| k.clone()).collect();
-            ks.sort(); // jq's `keys` is sorted; use `keys_unsorted` later for order
+            ks.sort();
             Ok(Value::Array(ks.into_iter().map(Value::Str).collect()))
         }
         Value::Array(a) => Ok(Value::Array((0..a.len() as i64).map(Value::Int).collect())),
         other => Err(EvalError::new(format!("{} has no keys", other.type_name()))),
     }
+}
+
+fn keys_unsorted(v: &Value) -> Result<Value, EvalError> {
+    match v {
+        Value::Object(m) => Ok(Value::Array(
+            m.iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+        )),
+        Value::Array(a) => Ok(Value::Array((0..a.len() as i64).map(Value::Int).collect())),
+        other => Err(EvalError::new(format!("{} has no keys", other.type_name()))),
+    }
+}
+
+/// jq recursive containment:
+/// - string contains substring
+/// - array contains array iff every element of `b` is contained in some element of `a`
+/// - object contains object iff every `(k, v)` of `b` is in `a` with `contains(a[k], v)`
+/// - equal scalars contain each other
+/// - incompatible types return a clean error
+fn contains(a: &Value, b: &Value) -> Result<bool, EvalError> {
+    match (a, b) {
+        (Value::Str(sa), Value::Str(sb)) => Ok(sa.contains(sb.as_str())),
+        (Value::Array(aa), Value::Array(ab)) => {
+            for eb in ab {
+                let mut found = false;
+                for ea in aa {
+                    if contains(ea, eb).unwrap_or(false) {
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Object(ma), Value::Object(mb)) => {
+            for (kb, vb) in mb {
+                let Some((_, va)) = ma.iter().find(|(ka, _)| ka == kb) else {
+                    return Ok(false);
+                };
+                if !contains(va, vb).unwrap_or(false) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Value::Null, Value::Null) | (Value::Bool(_), Value::Bool(_)) => Ok(a == b),
+        (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => Ok(a == b),
+        _ => Err(EvalError::new(format!(
+            "{} and {} cannot have their containment checked",
+            a.type_name(),
+            b.type_name()
+        ))),
+    }
+}
+
+/// `any` / `all`: 0-arg over an array input, 1-arg `any(cond)` over an array
+/// input, 2-arg `any(gen; cond)` over any input.
+fn eval_any_all(args: &[Expr], input: &Value, is_any: bool) -> Result<Vec<Value>, EvalError> {
+    let name = if is_any { "any" } else { "all" };
+    match args {
+        [] => {
+            let Value::Array(items) = input else {
+                return Err(EvalError::new(format!(
+                    "{name} requires an array input, got {}",
+                    input.type_name()
+                )));
+            };
+            let res = if is_any {
+                items.iter().any(Value::is_truthy)
+            } else {
+                items.iter().all(Value::is_truthy)
+            };
+            Ok(vec![Value::Bool(res)])
+        }
+        [cond] => {
+            let Value::Array(items) = input else {
+                return Err(EvalError::new(format!(
+                    "{name}(cond) requires an array input, got {}",
+                    input.type_name()
+                )));
+            };
+            for item in items {
+                let vals = eval(cond, item)?;
+                let matched = vals.iter().any(Value::is_truthy);
+                if is_any && matched {
+                    return Ok(vec![Value::Bool(true)]);
+                }
+                if !is_any && !vals.iter().all(Value::is_truthy) {
+                    return Ok(vec![Value::Bool(false)]);
+                }
+            }
+            Ok(vec![Value::Bool(!is_any)])
+        }
+        [gen_expr, cond] => {
+            for val in eval(gen_expr, input)? {
+                let vals = eval(cond, &val)?;
+                if is_any && vals.iter().any(Value::is_truthy) {
+                    return Ok(vec![Value::Bool(true)]);
+                }
+                if !is_any && !vals.iter().all(Value::is_truthy) {
+                    return Ok(vec![Value::Bool(false)]);
+                }
+            }
+            Ok(vec![Value::Bool(!is_any)])
+        }
+        _ => Err(EvalError::new(format!(
+            "{name} takes 0-2 arguments, got {}",
+            args.len()
+        ))),
+    }
+}
+
+fn sort_array(v: &Value) -> Result<Value, EvalError> {
+    let Value::Array(items) = v else {
+        return Err(EvalError::new(format!("cannot sort {}", v.type_name())));
+    };
+    let mut out = items.clone();
+    out.sort_by(Value::order);
+    Ok(Value::Array(out))
+}
+
+fn unique_array(v: &Value) -> Result<Value, EvalError> {
+    let Value::Array(items) = v else {
+        return Err(EvalError::new(format!(
+            "cannot deduplicate {}",
+            v.type_name()
+        )));
+    };
+    let mut out = items.clone();
+    out.sort_by(Value::order);
+    out.dedup_by(|a, b| a.order(b) == std::cmp::Ordering::Equal);
+    Ok(Value::Array(out))
+}
+
+fn to_entries(v: &Value) -> Result<Value, EvalError> {
+    match v {
+        Value::Object(m) => Ok(Value::Array(
+            m.iter()
+                .map(|(k, val)| {
+                    Value::Object(vec![
+                        ("key".into(), Value::Str(k.clone())),
+                        ("value".into(), val.clone()),
+                    ])
+                })
+                .collect(),
+        )),
+        Value::Array(a) => Ok(Value::Array(
+            a.iter()
+                .enumerate()
+                .map(|(i, val)| {
+                    Value::Object(vec![
+                        ("key".into(), Value::Int(i as i64)),
+                        ("value".into(), val.clone()),
+                    ])
+                })
+                .collect(),
+        )),
+        other => Err(EvalError::new(format!(
+            "{} cannot be converted to entries",
+            other.type_name()
+        ))),
+    }
+}
+
+fn from_entries(v: &Value) -> Result<Value, EvalError> {
+    let Value::Array(items) = v else {
+        return Err(EvalError::new(format!(
+            "from_entries requires an array input, got {}",
+            v.type_name()
+        )));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Object(m) = item else {
+            return Err(EvalError::new(format!(
+                "from_entries expects objects, got {}",
+                item.type_name()
+            )));
+        };
+        let key = ["key", "Key", "name", "Name"]
+            .into_iter()
+            .find_map(|k| m.iter().find(|(kk, _)| kk == k).map(|(_, v)| v))
+            .ok_or_else(|| EvalError::new("from_entries entry has no key/name field"))?;
+        let Value::Str(key_str) = key else {
+            return Err(EvalError::new(format!(
+                "from_entries key must be a string, got {}",
+                key.type_name()
+            )));
+        };
+        let val = ["value", "Value"]
+            .into_iter()
+            .find_map(|k| m.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()))
+            .unwrap_or(Value::Null);
+        out.push((key_str.clone(), val));
+    }
+    Ok(Value::Object(out))
 }
 
 fn tonumber(v: &Value) -> Result<Value, EvalError> {

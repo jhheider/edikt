@@ -514,6 +514,11 @@ impl Parser {
                 Ok(Expr::Literal(v))
             }
             Some(Lx::Ident) => self.parse_ident(),
+            Some(Lx::Var) => {
+                let name = self.text()[1..].to_string();
+                self.pos += 1;
+                self.parse_postfix(Expr::Var(name))
+            }
             _ => Err(self.err_here("expected an expression")),
         }
     }

@@ -2867,3 +2867,128 @@ fn atomic_in_place_write_preserves_symlink_and_permissions() {
         );
     }
 }
+
+// --- PR 4: --arg / --argjson and new jq builtins -----------------------
+
+#[test]
+fn arg_and_argjson_work_in_queries_mutations_and_comments() {
+    let toml_src = "# keep\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\n";
+    let (out, err, code) = run(
+        &[
+            "-t",
+            "toml",
+            "--arg",
+            "ver",
+            "1.2.3",
+            ".package.version = $ver",
+        ],
+        toml_src,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "# keep\n[package]\nname = \"demo\"\nversion = \"1.2.3\"\n"
+    );
+
+    // --argjson injects structured values safely (no quoting hell).
+    let (out, err, code) = run(
+        &[
+            "-t",
+            "jsonc",
+            "--argjson",
+            "port",
+            "8080",
+            "--argjson",
+            "tags",
+            r#"["a", "b"]"#,
+            ".port = $port | .tags = $tags",
+        ],
+        "{\n  // keep\n  \"port\": 80\n}\n",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("created `.tags`"), "{err}");
+    assert!(
+        out.contains("\"port\": 8080") && out.contains("// keep"),
+        "{out}"
+    );
+
+    // Works inside select(...) and comment edits too.
+    let yaml_src = "items:\n  - id: a\n    hp: 10\n  - id: b\n    hp: 20\n";
+    let (out, err, code) = run(
+        &[
+            "-t",
+            "yaml",
+            "--arg",
+            "id",
+            "b",
+            "--arg",
+            "note",
+            "boss",
+            r#"(.items[] | select(.id == $id)).hp.#.inline = $note"#,
+        ],
+        yaml_src,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("hp: 20  # boss"), "{out}");
+
+    // Invalid name or leading `$` or invalid JSON errors cleanly with exit 2.
+    let (_o, err, code) = run(&["-t", "json", "--arg", "$x", "1", "$x"], "{}");
+    assert_eq!(code, 2);
+    assert!(err.contains("must not include leading `$`"), "{err}");
+
+    let (_o, err, code) = run(&["-t", "json", "--argjson", "x", "{bad", "$x"], "{}");
+    assert_eq!(code, 2);
+    assert!(err.contains("--argjson"), "{err}");
+
+    let (_o, err, code) = run(&["-t", "json", "$nope"], "{}");
+    assert_eq!(code, 2);
+    assert!(err.contains("undefined variable `$nope`"), "{err}");
+}
+
+#[test]
+fn new_builtins_work_in_mutations_and_queries() {
+    // sort | unique inside `|=`.
+    let (out, err, code) = run(
+        &["-t", "jsonc", ".tags |= (sort | unique)"],
+        "{\n  \"tags\": [\"c\", \"a\", \"b\", \"a\"]\n}\n",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("\"a\"") && out.contains("\"b\"") && out.contains("\"c\""),
+        "{out}"
+    );
+    assert_eq!(out.matches("\"a\"").count(), 1, "{out}");
+
+    // keys_unsorted, not, contains, any, all.
+    let (out, err, code) = run(&["-t", "json", "keys_unsorted"], r#"{"z": 1, "a": 2}"#);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.find("\"z\"").unwrap() < out.find("\"a\"").unwrap(),
+        "{out}"
+    );
+
+    let (out, err, code) = run(
+        &["-t", "yaml", r#"select(.tags | any(. == "beta")) | .name"#],
+        "name: alpha\ntags: [prod]\n---\nname: next\ntags: [beta, rc]\n",
+    );
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "next\n", ""));
+
+    let (out, err, code) = run(
+        &["-t", "json", "to_entries | from_entries"],
+        r#"{"a": 1, "b": 2}"#,
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("\"a\": 1") && out.contains("\"b\": 2"),
+        "{out}"
+    );
+
+    // Non-projecting builtins (`keys_unsorted`, `any`, `all`, `not`, `contains`)
+    // convert from commented sources without warning.
+    let (out, err, code) = run(
+        &["-t", "jsonc", "-T", "json", "--strict", "keys_unsorted"],
+        "{\n  // comment\n  \"b\": 1,\n  \"a\": 2\n}\n",
+    );
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("\"b\"") && out.contains("\"a\""), "{out}");
+}

@@ -306,10 +306,43 @@ fn emit_output(
     }
 }
 
+fn validate_var_name(name: &str) -> Result<String> {
+    if let Some(stripped) = name.strip_prefix('$') {
+        bail!("variable name `{name}` must not include leading `$`; pass `{stripped}` instead");
+    }
+    let mut chars = name.chars();
+    let ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        bail!("invalid variable name `{name}` (expected [A-Za-z_][A-Za-z0-9_]*)");
+    }
+    Ok(name.to_string())
+}
+
+fn collect_vars(args: &Args) -> Result<Vec<(String, Value)>> {
+    let mut vars = Vec::new();
+    for [k, v] in args.args.as_chunks::<2>().0 {
+        let name = validate_var_name(k)?;
+        vars.push((name, Value::Str(v.clone())));
+    }
+    for [k, v] in args.argjsons.as_chunks::<2>().0 {
+        let name = validate_var_name(k)?;
+        let doc = edikt_jsonc::parse(v)
+            .with_context(|| format!("parsing --argjson value for `{name}`"))?;
+        vars.push((name, doc.to_value()));
+    }
+    Ok(vars)
+}
+
 fn run(args: Args) -> Result<ExitCode> {
     let inv = resolve_invocation(&args)?;
+    let vars = collect_vars(&args)?;
     let expr = edikt_core::parse(&inv.program)
-        .with_context(|| format!("bad expression `{}`", inv.program))?;
+        .with_context(|| format!("bad expression `{}`", inv.program))?
+        .bind_vars(&vars)
+        .with_context(|| format!("in expression `{}`", inv.program))?;
     let is_mutation = expr.is_mutation();
 
     if is_mutation && let Some(out) = inv.hard_out {

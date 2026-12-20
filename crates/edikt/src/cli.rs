@@ -177,6 +177,14 @@ pub(crate) struct Args {
     #[arg(long, conflicts_with = "in_place")]
     pub(crate) watch: bool,
 
+    /// Bind a read-only string variable `$NAME` to `VALUE` (repeatable, jq-style).
+    #[arg(long = "arg", num_args = 2, value_names = ["NAME", "VALUE"], action = clap::ArgAction::Append)]
+    pub(crate) args: Vec<String>,
+
+    /// Bind a read-only variable `$NAME` to parsed JSON `JSON` (repeatable, jq-style).
+    #[arg(long = "argjson", num_args = 2, value_names = ["NAME", "JSON"], action = clap::ArgAction::Append)]
+    pub(crate) argjsons: Vec<String>,
+
     /// Output raw scalars (the default; explicit opt-in).
     #[arg(short = 'r', long, conflicts_with = "outfmt")]
     pub(crate) raw: bool,
