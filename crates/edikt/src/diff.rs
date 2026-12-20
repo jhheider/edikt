@@ -2,75 +2,116 @@
 
 use std::fmt::Write;
 
-/// Produce a unified diff between `old` and `new` with the given file label.
-pub fn unified_diff(old: &str, new: &str, label: &str) -> String {
-    let old_lines: Vec<&str> = old.lines().collect();
-    let new_lines: Vec<&str> = new.lines().collect();
+const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
 
-    // Simple LCS-based diff
-    let lcs = lcs_table(&old_lines, &new_lines);
-    // Backtrack to find diff
-    let mut changes: Vec<(char, usize, usize)> = Vec::new(); // (op, old_idx, new_idx)
-    let mut ii = old_lines.len();
-    let mut jj = new_lines.len();
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Line<'a> {
+    text: &'a str,
+    terminated: bool,
+}
+
+fn split_lines(s: &str) -> Vec<Line<'_>> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split_inclusive('\n')
+        .map(|chunk| match chunk.strip_suffix('\n') {
+            Some(text) => Line {
+                text,
+                terminated: true,
+            },
+            None => Line {
+                text: chunk,
+                terminated: false,
+            },
+        })
+        .collect()
+}
+
+/// Produce a unified diff between `old` and `new` with the given file label.
+///
+/// Trims any shared prefix and suffix before running LCS on the changed middle,
+/// so surgical edits on large files stay fast and low-memory. Differences in
+/// final newline presence are surfaced with `\ No newline at end of file`.
+pub fn unified_diff(old: &str, new: &str, label: &str) -> String {
+    if old == new {
+        return String::new();
+    }
+    let old_lines = split_lines(old);
+    let new_lines = split_lines(new);
+
+    // Trim common prefix.
+    let mut prefix = 0;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    // Trim common suffix (without overlapping the prefix).
+    let mut suffix = 0;
+    while suffix < (old_lines.len() - prefix)
+        && suffix < (new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+
+    // Emit leading prefix, LCS of the differing middle, and trailing suffix.
+    let mut ops: Vec<(char, Line<'_>)> = Vec::with_capacity(old_lines.len().max(new_lines.len()));
+    for &l in &old_lines[..prefix] {
+        ops.push((' ', l));
+    }
+
+    let lcs = lcs_table(old_mid, new_mid);
+    let mut mid_ops = Vec::with_capacity(old_mid.len() + new_mid.len());
+    let mut ii = old_mid.len();
+    let mut jj = new_mid.len();
     while ii > 0 || jj > 0 {
-        if ii > 0 && jj > 0 && old_lines[ii - 1] == new_lines[jj - 1] {
-            changes.push((' ', ii - 1, jj - 1));
+        if ii > 0 && jj > 0 && old_mid[ii - 1] == new_mid[jj - 1] {
+            mid_ops.push((' ', old_mid[ii - 1]));
             ii -= 1;
             jj -= 1;
         } else if jj > 0 && (ii == 0 || lcs[ii][jj - 1] >= lcs[ii - 1][jj]) {
-            changes.push(('+', ii, jj - 1));
+            mid_ops.push(('+', new_mid[jj - 1]));
             jj -= 1;
-        } else if ii > 0 {
-            changes.push(('-', ii - 1, jj));
-            ii -= 1;
         } else {
-            break;
+            mid_ops.push(('-', old_mid[ii - 1]));
+            ii -= 1;
         }
     }
-    changes.reverse();
+    mid_ops.reverse();
+    ops.extend(mid_ops);
 
-    // Group into hunks with 3 lines of context
+    for &l in &old_lines[old_lines.len() - suffix..] {
+        ops.push((' ', l));
+    }
+
+    // Group changes into hunks with 3 lines of context.
     let context = 3;
-
-    // We need to process with context windows
-    // Simpler: just output all changes with context
-    let mut output_lines: Vec<(char, &str)> = Vec::new();
-    for (op, oi, ni) in &changes {
-        match op {
-            ' ' => output_lines.push((' ', old_lines[*oi])),
-            '-' => output_lines.push(('-', old_lines[*oi])),
-            '+' => output_lines.push(('+', new_lines[*ni])),
-            _ => {}
-        }
-    }
-
-    // Now format as unified diff
-    // Find ranges of changes
     let mut i = 0;
     let mut hunks_out: Vec<String> = Vec::new();
-    while i < output_lines.len() {
-        // Find next change
-        while i < output_lines.len() && output_lines[i].0 == ' ' {
+    while i < ops.len() {
+        while i < ops.len() && ops[i].0 == ' ' {
             i += 1;
         }
-        if i >= output_lines.len() {
+        if i >= ops.len() {
             break;
         }
-        // Start hunk with context
         let start = i.saturating_sub(context);
         let mut end = i;
-        // Find end of change region
-        while end < output_lines.len() {
-            if output_lines[end].0 != ' ' {
-                // extend
+        while end < ops.len() {
+            if ops[end].0 != ' ' {
                 end += 1;
             } else {
-                // check if there's another change within context
                 let mut j = end;
                 let mut found_change = false;
-                while j < output_lines.len() && j < end + 2 * context + 1 {
-                    if output_lines[j].0 != ' ' {
+                while j < ops.len() && j < end + 2 * context + 1 {
+                    if ops[j].0 != ' ' {
                         found_change = true;
                         break;
                     }
@@ -83,39 +124,27 @@ pub fn unified_diff(old: &str, new: &str, label: &str) -> String {
                 }
             }
         }
-        let end = (end + context).min(output_lines.len());
+        let end = (end + context).min(ops.len());
 
-        // Build hunk
+        let old_before = ops[..start].iter().filter(|(op, _)| *op != '+').count();
+        let new_before = ops[..start].iter().filter(|(op, _)| *op != '-').count();
+        let old_count = ops[start..end].iter().filter(|(op, _)| *op != '+').count();
+        let new_count = ops[start..end].iter().filter(|(op, _)| *op != '-').count();
+
         let mut hunk = String::new();
-        let old_start = count_old_before(&output_lines, start);
-        let new_start = count_new_before(&output_lines, start);
-        let mut old_count = 0;
-        let mut new_count = 0;
-        for item in &output_lines[start..end] {
-            match item.0 {
-                ' ' => {
-                    old_count += 1;
-                    new_count += 1;
-                }
-                '-' => {
-                    old_count += 1;
-                }
-                '+' => {
-                    new_count += 1;
-                }
-                _ => {}
-            }
-        }
         let _ = writeln!(
             hunk,
             "@@ -{},{} +{},{} @@",
-            old_start + 1,
+            old_before + 1,
             old_count,
-            new_start + 1,
+            new_before + 1,
             new_count
         );
-        for item in &output_lines[start..end] {
-            let _ = writeln!(hunk, "{}{}", item.0, item.1);
+        for &(op, line) in &ops[start..end] {
+            let _ = writeln!(hunk, "{op}{}", line.text);
+            if !line.terminated {
+                let _ = writeln!(hunk, "{NO_NEWLINE_MARKER}");
+            }
         }
         hunks_out.push(hunk);
         i = end;
@@ -132,7 +161,7 @@ pub fn unified_diff(old: &str, new: &str, label: &str) -> String {
     result
 }
 
-fn lcs_table(a: &[&str], b: &[&str]) -> Vec<Vec<usize>> {
+fn lcs_table(a: &[Line<'_>], b: &[Line<'_>]) -> Vec<Vec<usize>> {
     let m = a.len();
     let n = b.len();
     let mut table = vec![vec![0usize; n + 1]; m + 1];
@@ -148,10 +177,59 @@ fn lcs_table(a: &[&str], b: &[&str]) -> Vec<Vec<usize>> {
     table
 }
 
-fn count_old_before(lines: &[(char, &str)], idx: usize) -> usize {
-    lines[..idx].iter().filter(|l| l.0 != '+').count()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn count_new_before(lines: &[(char, &str)], idx: usize) -> usize {
-    lines[..idx].iter().filter(|l| l.0 != '-').count()
+    #[test]
+    fn identical_and_empty_produce_empty_diff() {
+        assert_eq!(unified_diff("", "", "f"), "");
+        assert_eq!(unified_diff("a\nb\n", "a\nb\n", "f"), "");
+    }
+
+    #[test]
+    fn single_line_change_has_context_hunk() {
+        let old = "1\n2\n3\n4\n5\n";
+        let new = "1\n2\nTHREE\n4\n5\n";
+        let d = unified_diff(old, new, "num.txt");
+        assert!(d.starts_with("--- a/num.txt\n+++ b/num.txt\n"));
+        assert!(d.contains("@@ -1,5 +1,5 @@\n"));
+        assert!(d.contains("-3\n+THREE\n"));
+    }
+
+    #[test]
+    fn trailing_newline_change_is_reported() {
+        let d = unified_diff("a\n", "a", "f");
+        assert!(d.contains("-a\n+a\n\\ No newline at end of file\n"), "{d}");
+        let d2 = unified_diff("a", "a\n", "f");
+        assert!(
+            d2.contains("-a\n\\ No newline at end of file\n+a\n"),
+            "{d2}"
+        );
+    }
+
+    #[test]
+    fn distant_changes_split_into_separate_hunks() {
+        let mut old: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        let mut new = old.clone();
+        old[1] = "old top".into();
+        new[1] = "new top".into();
+        old[28] = "old bot".into();
+        new[28] = "new bot".into();
+        let d = unified_diff(&(old.join("\n") + "\n"), &(new.join("\n") + "\n"), "big");
+        assert_eq!(d.matches("@@ ").count(), 2, "{d}");
+    }
+
+    #[test]
+    fn large_common_prefix_and_suffix_stay_fast() {
+        let mut lines: Vec<String> = (0..5000).map(|i| format!("item_{i} = {i}")).collect();
+        let old = lines.join("\n") + "\n";
+        lines[2500] = "item_2500 = 999999".into();
+        let new = lines.join("\n") + "\n";
+        let d = unified_diff(&old, &new, "large.toml");
+        assert!(
+            d.contains("-item_2500 = 2500\n+item_2500 = 999999\n"),
+            "{d}"
+        );
+    }
 }

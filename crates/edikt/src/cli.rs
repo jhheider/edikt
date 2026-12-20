@@ -3,8 +3,20 @@
 
 use crate::format::{Format, format_from_name};
 use anyhow::{Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
+
+/// When to emit ANSI color codes.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ColorWhen {
+    /// Colorize when stdout is a terminal and `NO_COLOR` is unset.
+    #[default]
+    Auto,
+    /// Always colorize.
+    Always,
+    /// Never colorize.
+    Never,
+}
 
 #[derive(Parser, Clone)]
 #[command(
@@ -120,7 +132,7 @@ pub(crate) struct Args {
 
     /// Check mode: for a mutation, exit 1 if the file would change, 0 if
     /// not. No output is written. Useful for CI and linting.
-    #[arg(long, conflicts_with = "diff")]
+    #[arg(long, conflicts_with_all = ["diff", "in_place", "output"])]
     pub(crate) check: bool,
 
     /// Show a unified diff of what would change (for mutations) instead of
@@ -129,15 +141,14 @@ pub(crate) struct Args {
     pub(crate) diff: bool,
 
     /// Don't read any input: use `null` as the single value. Like jq's `-n`.
-    /// Useful for generating a document from scratch with a mutating
-    /// expression.
+    /// Defaults the input format to JSON when `-t` is omitted.
     #[arg(short = 'n', long = "null-input")]
     pub(crate) null_input: bool,
 
     /// Read all inputs into a single array (jq -s). Instead of processing
     /// each file separately, combine their values into one array and run the
     /// expression over it.
-    #[arg(short = 's', long = "slurp")]
+    #[arg(short = 's', long = "slurp", conflicts_with = "in_place")]
     pub(crate) slurp: bool,
 
     /// Process multiple files in batch: continue on error, report per-file
@@ -145,25 +156,25 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) batch: bool,
 
-    /// Colorize output (auto-detects TTY by default; use --color=always/never).
-    #[arg(long, value_name = "WHEN", default_value = "auto")]
-    pub(crate) color: String,
+    /// Colorize JSON/JSONC and diff output (auto-detects TTY and honors NO_COLOR).
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorWhen::Auto)]
+    pub(crate) color: ColorWhen,
 
     /// Join output: no newline between outputs (like jq -j).
-    #[arg(short = 'j', long = "join-output")]
+    #[arg(short = 'j', long = "join-output", conflicts_with = "raw_output0")]
     pub(crate) join_output: bool,
 
     /// Null-terminated output (like jq -0): use NUL instead of newline.
-    #[arg(short = '0', long = "raw-output0")]
+    #[arg(short = '0', long = "raw-output0", conflicts_with = "join_output")]
     pub(crate) raw_output0: bool,
 
     /// ASCII output: escape non-ASCII characters (like jq -a).
     #[arg(short = 'a', long = "ascii-output")]
     pub(crate) ascii_output: bool,
 
-    /// Watch a file for changes and re-run (requires --features watch).
+    /// Watch input file(s) for changes and re-run (requires --features watch).
     #[cfg(feature = "watch")]
-    #[arg(long)]
+    #[arg(long, conflicts_with = "in_place")]
     pub(crate) watch: bool,
 
     /// Output raw scalars (the default; explicit opt-in).

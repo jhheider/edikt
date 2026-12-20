@@ -52,6 +52,7 @@ pub(crate) fn find_entry(root: &SyntaxNode, key: &str) -> Option<SyntaxNode> {
 pub(crate) fn format_name(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::Punctuated => ".env",
+        Dialect::Properties => ".properties",
         Dialect::Spaced => "envspaced",
     }
 }
@@ -88,7 +89,7 @@ pub(crate) fn check_key(key: &str, dialect: Dialect) -> Result<(), EditError> {
         Some("a line starting with `#` or `!` is a comment")
     } else {
         match dialect {
-            Dialect::Punctuated if key.contains(['=', ':']) => {
+            Dialect::Punctuated | Dialect::Properties if key.contains(['=', ':']) => {
                 Some("`=` or `:` would end the key early")
             }
             Dialect::Spaced if key.is_empty() => Some("the value would read back as the key"),

@@ -14,6 +14,9 @@ pub(crate) enum Format {
     Jsonc,
     Ini,
     Env,
+    /// Java `.properties`: `.env`'s flat model plus trailing backslash line
+    /// continuations.
+    Properties,
     /// The `.env` model with a whitespace separator (`Port 22`): sshd_config
     /// and other space-separated daemon configs. Same flat, string-valued
     /// document, so it shares `edikt-env` entirely.
@@ -40,7 +43,7 @@ impl Format {
             Format::Json => JSON_FEATURES,
             Format::Jsonc => edikt_jsonc::FEATURES,
             Format::Ini => edikt_ini::FEATURES,
-            Format::Env | Format::EnvSpaced => edikt_env::FEATURES,
+            Format::Env | Format::Properties | Format::EnvSpaced => edikt_env::FEATURES,
             Format::Toml => edikt_toml::FEATURES,
             Format::Yaml => edikt_yaml::FEATURES,
             Format::Kdl => edikt_kdl::FEATURES,
@@ -54,6 +57,7 @@ impl Format {
             Format::Jsonc => "jsonc",
             Format::Ini => "ini",
             Format::Env => "env",
+            Format::Properties => "properties",
             Format::EnvSpaced => "envspaced",
             Format::Toml => "toml",
             Format::Yaml => "yaml",
@@ -64,11 +68,12 @@ impl Format {
 }
 
 /// All formats, for candidate suggestions.
-pub(crate) const ALL_FORMATS: [Format; 8] = [
+pub(crate) const ALL_FORMATS: [Format; 9] = [
     Format::Jsonc,
     Format::Json,
     Format::Ini,
     Format::Env,
+    Format::Properties,
     Format::EnvSpaced,
     Format::Toml,
     Format::Yaml,
@@ -97,8 +102,8 @@ pub(crate) const FORMAT_ALIASES: &[(&str, Format, Alias)] = &[
     ("cfg", Format::Ini, Alias::Ext),
     ("conf", Format::Ini, Alias::Ext),
     ("env", Format::Env, Alias::Ext),
-    ("properties", Format::Env, Alias::Ext),
-    ("props", Format::Env, Alias::Ext),
+    ("properties", Format::Properties, Alias::Ext),
+    ("props", Format::Properties, Alias::Ext),
     ("envspaced", Format::EnvSpaced, Alias::Name),
     ("spaced", Format::EnvSpaced, Alias::Name),
     ("toml", Format::Toml, Alias::Ext),
@@ -180,6 +185,7 @@ pub(crate) fn parse_document(format: Format, src: &str) -> Result<Box<dyn Docume
         Format::Json | Format::Jsonc => Box::new(edikt_jsonc::parse(src)?),
         Format::Ini => Box::new(edikt_ini::parse(src)?),
         Format::Env => Box::new(edikt_env::parse(src)?),
+        Format::Properties => Box::new(edikt_env::parse_properties(src)?),
         Format::EnvSpaced => Box::new(edikt_env::parse_spaced(src)?),
         Format::Toml => Box::new(edikt_toml::parse(src)?),
         Format::Yaml => Box::new(edikt_yaml::parse(src)?),
@@ -198,6 +204,7 @@ pub(crate) fn emit(format: Format, c: &Commented) -> Result<(String, Vec<String>
         Format::Json | Format::Jsonc => (edikt_jsonc::emit_commented(c), Vec::new()),
         Format::Ini => edikt_ini::emit_commented(c)?,
         Format::Env => edikt_env::emit_commented(c)?,
+        Format::Properties => edikt_env::emit_commented_with(c, edikt_env::Dialect::Properties)?,
         Format::EnvSpaced => edikt_env::emit_commented_with(c, edikt_env::Dialect::Spaced)?,
         Format::Toml => edikt_toml::emit_commented(c)?,
         Format::Yaml => edikt_yaml::emit_commented(c)?,

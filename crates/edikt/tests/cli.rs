@@ -2612,3 +2612,207 @@ fn a_collection_over_a_collection_keeps_unchanged_elements() {
         assert_eq!(out, want, "{ty} {expr}");
     }
 }
+
+// --- v0.9.0 CLI hardening: --check, --diff, --slurp, --null-input, --batch, --color, -j, -0, -a, atomic -i ---
+
+#[test]
+fn check_and_diff_flags() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let f = format!("{dir}/check-diff.jsonc");
+    std::fs::write(&f, "{\n  \"a\": 1, // keep\n  \"b\": 2\n}\n").unwrap();
+
+    // --check: changed -> exit 1, unchanged -> exit 0, no output written.
+    let (out, err, code) = run(&["--check", ".a = 9", &f], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (1, "", ""));
+    let (out, err, code) = run(&["--check", ".a = 1", &f], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    // File untouched.
+    assert!(std::fs::read_to_string(&f).unwrap().contains("\"a\": 1"));
+
+    // --check and --diff require a mutation.
+    let (_o, err, code) = run(&["--check", ".a", &f], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("mutating expression"), "{err}");
+    let (_o, err, code) = run(&["--diff", ".a", &f], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("mutating expression"), "{err}");
+
+    // --diff without -i prints unified diff and leaves file untouched.
+    let (out, _e, code) = run(&["--diff", ".a = 9", &f], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("--- a/") && out.contains("+++ b/"), "{out}");
+    assert!(
+        out.contains("-  \"a\": 1, // keep\n+  \"a\": 9, // keep\n"),
+        "{out}"
+    );
+    assert!(std::fs::read_to_string(&f).unwrap().contains("\"a\": 1"));
+
+    // --diff on a no-op prints nothing.
+    let (out, _e, code) = run(&["--diff", ".a = 1", &f], "");
+    assert_eq!((code, out.as_str()), (0, ""));
+
+    // --diff with -i prints the diff AND writes the file.
+    let (out, _e, code) = run(&["--diff", "-i", ".a = 9", &f], "");
+    assert_eq!(code, 0);
+    assert!(out.contains("+  \"a\": 9, // keep"), "{out}");
+    assert!(std::fs::read_to_string(&f).unwrap().contains("\"a\": 9"));
+}
+
+#[test]
+fn slurp_combines_inputs_and_rejects_mutations() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let a = format!("{dir}/slurp-a.json");
+    let b = format!("{dir}/slurp-b.yaml");
+    std::fs::write(&a, r#"{"n": 1}"#).unwrap();
+    std::fs::write(&b, "n: 2\n").unwrap();
+
+    let (out, err, code) = run(&["-s", ".[].n", &a, &b], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "1\n2\n", ""));
+
+    // Slurp rejects -i and mutations cleanly, never creates `slurp.json`.
+    let (_o, err, code) = run(&["-s", "-i", ".", &a, &b], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("cannot be used with"), "{err}");
+    let (_o, err, code) = run(&["-s", ".x = 1", &a], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("not mutations"), "{err}");
+    assert!(!std::path::Path::new("slurp.json").exists());
+}
+
+#[test]
+fn null_input_defaults_to_json() {
+    let (out, err, code) = run(&["-n", "{a: 1, b: 2}"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.contains("\"a\": 1") && out.contains("\"b\": 2"),
+        "{out}"
+    );
+
+    let (out, err, code) = run(&["-n", "-T", "yaml", "{a: 1}"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "a: 1\n");
+}
+
+#[test]
+fn batch_continues_past_errors_and_summarizes() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let ok1 = format!("{dir}/batch-ok1.json");
+    let bad = format!("{dir}/batch-bad.json");
+    let ok2 = format!("{dir}/batch-ok2.json");
+    std::fs::write(&ok1, r#"{"a": 1}"#).unwrap();
+    std::fs::write(&bad, r#"{"a": "#).unwrap();
+    std::fs::write(&ok2, r#"{"a": 2}"#).unwrap();
+
+    let (out, err, code) = run(&["--batch", ".a", &ok1, &bad, &ok2], "");
+    assert_eq!(code, 2);
+    assert_eq!(out, "1\n2\n");
+    assert!(err.contains("batch-bad.json"), "{err}");
+    assert!(err.contains("2 succeeded, 1 failed"), "{err}");
+
+    // All valid files succeed with exit 0.
+    let (out, err, code) = run(&["--batch", ".a", &ok1, &ok2], "");
+    assert_eq!((code, out.as_str()), (0, "1\n2\n"));
+    assert!(err.contains("2 succeeded, 0 failed"), "{err}");
+}
+
+#[test]
+fn color_flag_only_colorizes_json_and_validates_value() {
+    // JSON structural output is colorized.
+    let (out, err, code) = run(&["--color=always", "-t", "json", "."], r#"{"a": 1}"#);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("\x1b["), "{out:?}");
+
+    // YAML and raw scalars are NOT colorized.
+    let (out, err, code) = run(&["--color=always", "-t", "yaml", "."], "name: true\n");
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.contains("\x1b["), "{out:?}");
+
+    let (out, err, code) = run(&["--color=always", "-t", "json", ".s"], r#"{"s": "true"}"#);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "true\n");
+
+    // --color=never emits no ANSI escapes.
+    let (out, err, code) = run(&["--color=never", "-t", "json", "."], r#"{"a": 1}"#);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.contains("\x1b["), "{out:?}");
+
+    // Invalid --color value fails cleanly.
+    let (_o, err, code) = run(&["--color=rainbow", "-t", "json", "."], "{}");
+    assert_eq!(code, 2);
+    assert!(err.contains("invalid value"), "{err}");
+}
+
+#[test]
+fn join_nul_and_ascii_output_flags() {
+    let src = r#"{"xs": ["a", "b", "c"], "u": "café 🚀"}"#;
+    let (out, err, code) = run(&["-j", "-t", "json", ".xs[]"], src);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "abc", ""));
+
+    let (out, err, code) = run(&["-0", "-t", "json", ".xs[]"], src);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "a\0b\0c\0", ""));
+
+    // -j and -0 conflict.
+    let (_o, _e, code) = run(&["-j", "-0", "-t", "json", ".xs[]"], src);
+    assert_eq!(code, 2);
+
+    // -a escapes BMP and astral codepoints (UTF-16 surrogate pair).
+    let (out, err, code) = run(&["-a", "-t", "json", ".u"], src);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, "caf\\u00e9 \\ud83d\\ude80\n");
+}
+
+#[test]
+fn properties_continuations_end_to_end() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let p = format!("{dir}/app.properties");
+    let src = "# comment \\\nmsg = hello \\\n  world\nnext = ok\n";
+    std::fs::write(&p, src).unwrap();
+    let (out, err, code) = run(&[".msg", &p], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "hello world\n", ""));
+    let (out, err, code) = run(&[".next", &p], "");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "ok\n", ""));
+}
+
+#[test]
+fn atomic_in_place_write_preserves_symlink_and_permissions() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let target = format!("{dir}/atomic-target.json");
+    let link = format!("{dir}/atomic-link.json");
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&target, "{\"a\": 1}\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let (_o, err, code) = run(&["-i.bak", ".a = 2", &link], "");
+        assert_eq!((code, err.as_str()), (0, ""));
+
+        // Symlink still points to target, backup has old contents, target has new + same mode.
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\": 2}\n");
+        assert_eq!(
+            std::fs::read_to_string(format!("{link}.bak")).unwrap(),
+            "{\"a\": 1}\n"
+        );
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+    #[cfg(not(unix))]
+    {
+        let (_o, err, code) = run(&["-i.bak", ".a = 2", &target], "");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"a\": 2}\n");
+        assert_eq!(
+            std::fs::read_to_string(format!("{target}.bak")).unwrap(),
+            "{\"a\": 1}\n"
+        );
+    }
+}
