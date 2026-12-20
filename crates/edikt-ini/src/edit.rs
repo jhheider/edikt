@@ -106,8 +106,10 @@ fn find_entry(section: &SyntaxNode, key: &str) -> Option<SyntaxNode> {
 
 /// Insert a `key = value` entry at the right place: after the last line of
 /// content (entries, comments) in the named section, creating the section at
-/// EOF if absent, or in the preamble. Returns the new source; the caller
-/// reparses it.
+/// EOF if absent, or in the preamble. Inherits entry indentation and separator
+/// spelling (`" = "` vs `"="` vs `": "`) from the target section (falling back
+/// to the first entry in the file, then `" = "`). Returns the new source; the
+/// caller reparses it.
 pub(crate) fn insert_entry(
     root: &SyntaxNode,
     section: Option<&str>,
@@ -117,11 +119,16 @@ pub(crate) fn insert_entry(
     let src = edikt_syntax::to_source(root);
     // New lines end the way most of the file's lines do.
     let eol = edikt_core::text::dominant(&src);
-    let new_line = format!("{key} = {value}{eol}");
     let target = match section {
         None => preamble(root),
         Some(sec) => named_section(root, sec),
     };
+    let (indent, sep) = target
+        .as_ref()
+        .and_then(entry_style_in_section)
+        .or_else(|| entry_style_in_root(root))
+        .unwrap_or_else(|| (String::new(), " = ".to_string()));
+    let new_line = format!("{indent}{key}{sep}{value}{eol}");
     let Some(target) = target else {
         // Section absent: append `[section]\nkey = value\n` at EOF. (The
         // preamble always exists, possibly empty.)
@@ -145,6 +152,44 @@ pub(crate) fn insert_entry(
     out.push_str(&new_line);
     out.push_str(after);
     out
+}
+
+/// Infer `(leading_indent, separator_with_surrounding_ws)` from the first
+/// entry in `section`.
+fn entry_style_in_section(section: &SyntaxNode) -> Option<(String, String)> {
+    let entry = section.children().find(|n| n.kind() == Sk::Entry)?;
+    let mut indent = String::new();
+    let mut before_sep = String::new();
+    let mut sep = String::new();
+    let mut after_sep = String::new();
+    let mut stage = 0u8; // 0=lead, 1=after key, 2=after sep
+    for tok in entry.children_with_tokens().filter_map(|e| e.into_token()) {
+        match (stage, tok.kind()) {
+            (0, Sk::Ws) => indent.push_str(tok.text()),
+            (0, Sk::Key) => stage = 1,
+            (1, Sk::Ws) => before_sep.push_str(tok.text()),
+            (1, Sk::Sep) => {
+                sep.push_str(tok.text());
+                stage = 2;
+            }
+            (2, Sk::Ws) => {
+                after_sep.push_str(tok.text());
+                break;
+            }
+            _ if stage == 2 => break,
+            _ => {}
+        }
+    }
+    if sep.is_empty() {
+        return None;
+    }
+    Some((indent, format!("{before_sep}{sep}{after_sep}")))
+}
+
+fn entry_style_in_root(root: &SyntaxNode) -> Option<(String, String)> {
+    root.children()
+        .filter(|n| n.kind() == Sk::Section)
+        .find_map(|s| entry_style_in_section(&s))
 }
 
 /// The byte offset just past a section's last line of content (its header,

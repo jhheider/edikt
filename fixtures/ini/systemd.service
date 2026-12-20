@@ -1,0 +1,14 @@
+[Unit]
+Description=Example daemon
+After=network.target
+
+[Service]
+Type=simple
+Environment=FOO=bar
+Environment=BAZ=qux
+ExecStart=
+ExecStart=/usr/bin/example --serve
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

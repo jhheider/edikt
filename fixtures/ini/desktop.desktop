@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Edikt
+Name[fr]=Edikt Éditeur
+Exec=edikt %F
+Categories=Utility;TextEditor;
+Terminal=true
