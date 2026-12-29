@@ -1324,8 +1324,40 @@ fn edit_error_paths_are_clean() {
     assert!(e("a: 1\n", ".a.# = \"x\"").contains("path not found"));
     // Growing a multi-line flow collection would reflow it: refused.
     assert!(e("xs: [1,\n  2]\n", ".xs += [3]").contains("multi-line flow"));
-    // So is replacing a quoted scalar wrapped over several lines.
-    assert!(e("k: \"a\n  b\"\n", ".k = [1]").contains("multi-line quoted"));
+}
+
+#[test]
+fn a_wrapped_scalar_is_replaced_whole() {
+    // Every line of the old value belongs to it, so the whole span goes and
+    // nothing around it moves.
+    let set = |src: &str, expr: &str| {
+        let mut d = parse(src).unwrap();
+        d.apply(&parse_expr(expr).unwrap()).unwrap();
+        d.to_source()
+    };
+    let seq = "s:\n  - one\n    two\n  - three\n";
+    assert_eq!(set(seq, ".s[0] = \"x\""), "s:\n  - x\n  - three\n");
+    assert_eq!(
+        set(seq, ".s[0] = {\"run\": \"a\"}"),
+        "s:\n  - run: a\n  - three\n"
+    );
+    // Rewriting the list goes element by element, through the same path.
+    assert_eq!(set(seq, ".s = [\"x\"]"), "s:\n  - x\n");
+    assert_eq!(
+        set("k: one\n  two # c\nn: 1\n", ".k = \"x\""),
+        "k: x # c\nn: 1\n"
+    );
+    assert_eq!(
+        set("k: \"a\n  b\"\nn: 1\n", ".k = \"c\""),
+        "k: \"c\"\nn: 1\n"
+    );
+    assert_eq!(set("k: 'a\n  b'\n", ".k = [1]"), "k:\n  - 1\n");
+    assert_eq!(set("k:\n  one\n  two\n", ".k = \"x\""), "k:\n  x\n");
+    assert_eq!(set("[one\n two, three]\n", ".[0] = \"x\""), "[x, three]\n");
+    assert_eq!(
+        set("k: one\r\n  two\r\nn: 1\r\n", ".k = [\"x\"]"),
+        "k:\r\n  - x\r\nn: 1\r\n"
+    );
 }
 
 #[test]
