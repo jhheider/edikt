@@ -538,10 +538,10 @@ on zero matches, for presence tests; `//` supplies in-expression defaults.
   a key inside a scalar. A block (`|`/`>`) scalar is set in place, keeping
   its style (see the moat). A line added after a block scalar that ends the
   file with no line break turns its header to `|-`/`>-`, which keeps its value
-  (without it the value would gain a final line break). Refused rather than
-  reflowed: replacing a quoted
-  or plain scalar that wraps over several lines, and growing a multi-line
-  flow collection.
+  (without it the value would gain a final line break). A quoted or plain
+  scalar that wraps over several lines is replaced whole, all of its lines
+  being its own. Refused rather than reflowed: growing a multi-line flow
+  collection.
 
   `del` removes exactly the element it names (#111). In a flow collection
   the element goes with one separator and the collection keeps its layout:

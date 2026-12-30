@@ -100,14 +100,6 @@ impl Yaml {
             return self.replace_block(idx, path, &block, value, strict);
         }
         let token = &source[node.span.clone()];
-        // A quoted or plain scalar wrapped over several lines can't be
-        // replaced without reflowing the lines around it; refuse cleanly
-        // rather than emit something that fails to re-parse.
-        if scalar && token.contains('\n') {
-            return Err(EditError::new(
-                "cannot set a multi-line quoted or plain scalar in place yet",
-            ));
-        }
         // Replace the body, not its properties: an anchor may be named by an
         // alias elsewhere, and a tag is the file's (unless it is a core tag
         // that no longer fits).
